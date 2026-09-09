@@ -34,6 +34,7 @@ const _FIBER_FILES = Dict(
     "y11-200-r1-sc" => "Kuraray_Y11-200_round_1mm_singleClad.properties",
     "y11-200-s1-sc" => "Kuraray_Y11-200_square_1mm_singleClad.properties",
     "y11-300-r1"    => "Kuraray_Y11-300_round_1mm.properties",
+    "y11-300-r07"   => "Kuraray_Y11-300_round_0.7mm.properties",
     "bcf10-ms1"     => "Saint-Gobain_BCF-10_multi_square_1mm.properties",
     "bcf92-r1"      => "Saint-Gobain_BCF-92_round_1mm.properties",
     "bcf92-r1-sc"   => "Saint-Gobain_BCF-92_round_1mm_singleClad.properties",
