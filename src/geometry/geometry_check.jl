@@ -107,7 +107,14 @@ struct FiberClash
     b::String           # name of the second fibre segment
     mother::String      # the shared mother volume
     distance::Float64   # closest centreline approach (mm)
+    threshold::Float64  # the separation this pair was required to keep (mm)
 end
+
+# How far this segment's outer surface sits beyond its centreline *in excess of*
+# the bare fibre radius, i.e. its embedment. A glued segment needs that much
+# extra room from its neighbours; `clearance` already covers the bare fibre.
+_glue_margin(f::FiberEntry) =
+    (f.glued && !isnan(f.glue_thickness)) ? f.glue_thickness : 0.0
 
 # Logical-fibre identity. Segments sharing a loop_id >= 0 are pieces of one
 # continuous physical fibre (chained end-to-end — they *must* touch); they are
@@ -163,8 +170,11 @@ function fiber_clashes(m::GeometryManifest; clearance=1.0, arc_segments::Int=24)
             fj, idxj, plj = entries[ks[jj]]
             _logical_fiber(fi, idxi) == _logical_fiber(fj, idxj) && continue
             d = _polyline_distance(pli, plj)
-            if d < clearance
-                push!(clashes, FiberClash(fi.name, fj.name, mother, d))
+            # `clearance` is the bare-fibre requirement; an embedded fibre needs
+            # its glue layer clear on top of that, per segment.
+            thr = clearance + _glue_margin(fi) + _glue_margin(fj)
+            if d < thr
+                push!(clashes, FiberClash(fi.name, fj.name, mother, d, thr))
             end
         end
     end
@@ -246,8 +256,10 @@ function check_geometry(m::GeometryManifest; clearance=1.0,
         push!(lines, "  $(length(clashes)) fibre overlap(s) " *
                      "(clearance = $(clearance) mm):")
         for c in clashes
+            extra = c.threshold ≈ clearance ? "" :
+                    " (needs $(round(c.threshold, digits=4)) mm here -- embedded fibre)"
             push!(lines, "    $(c.a) <-> $(c.b) in '$(c.mother)'  " *
-                         "min centreline distance = $(round(c.distance, digits=4)) mm")
+                         "min centreline distance = $(round(c.distance, digits=4)) mm" * extra)
         end
     end
     if !isempty(overlaps)

@@ -86,6 +86,7 @@ function Base.show(io::IO, ::MIME"text/plain", f::FiberEntry)
         println(io, "  glued          = true")
         isempty(f.glue_file)    || println(io, "  glue_file      = \"", f.glue_file, "\"")
         isempty(f.glue_profile) || println(io, "  glue_profile   = \"", f.glue_profile, "\"")
+        isnan(f.glue_thickness) || println(io, "  glue_thickness = ", _fmt(f.glue_thickness), " mm")
     end
     isnan(f.start_reflectivity) || println(io, "  start_refl     = ", _fmt(f.start_reflectivity))
     isnan(f.end_reflectivity)   || println(io, "  end_refl       = ", _fmt(f.end_reflectivity))

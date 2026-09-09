@@ -102,7 +102,8 @@ end
 
 """
     fiber_entries(segs; name, material_file, mother="world", reference="",
-                  glued=false, glue_file="", glue_profile="", loop_id=-1)
+                  glued=false, glue_file="", glue_profile="",
+                  glue_thickness=NaN, loop_id=-1)
         -> Vector{FiberEntry}
 
 Convert routed `RouteSegment`s into manifest `FiberEntry`s. Segments are named
@@ -117,6 +118,7 @@ function fiber_entries(segs::Vector{RouteSegment}; name::AbstractString,
                        reference::AbstractString="", glued::Bool=false,
                        glue_file::AbstractString="",
                        glue_profile::AbstractString="",
+                       glue_thickness::Real=NaN,
                        start_reflectivity::Real=NaN,
                        end_reflectivity::Real=NaN,
                        loop_id::Int=-1)
@@ -133,6 +135,7 @@ function fiber_entries(segs::Vector{RouteSegment}; name::AbstractString,
             bend_angle = s.bend_angle, bend_axis = Tuple(s.bend_axis),
             material_file = material_file, reference = reference,
             glued = glued, glue_file = glue_file, glue_profile = glue_profile,
+            glue_thickness = Float64(glue_thickness),
             start_reflectivity = i == 1 ? Float64(start_reflectivity) : NaN,
             end_reflectivity   = i == n ? Float64(end_reflectivity)   : NaN,
             loop_id = loop_id)

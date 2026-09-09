@@ -164,7 +164,8 @@ function add_fiber_straight!(b::ManifestBuilder; name, start::G4Coordinate,
                              glued::Bool=false, glue_profile="round",
                              start_reflectivity::Real=NaN,
                              end_reflectivity::Real=NaN, loop_id::Integer=-1,
-                             material=:wls, glue_material=:cement)
+                             material=:wls, glue_material=:cement,
+                             glue_thickness::Real=NaN)
     _register!(b, name)
     mother = _volname(mother)                        # accept a name or an entry
     entry = FiberEntry(
@@ -175,6 +176,7 @@ function add_fiber_straight!(b::ManifestBuilder; name, start::G4Coordinate,
         glued = glued,
         glue_file    = glued ? _matfile(b, glue_material) : "",
         glue_profile = glued ? String(glue_profile) : "",
+        glue_thickness = glued ? Float64(glue_thickness) : NaN,
         start_reflectivity = Float64(start_reflectivity),
         end_reflectivity = Float64(end_reflectivity),
         loop_id = Int(loop_id))
@@ -200,7 +202,8 @@ function add_fiber_bent!(b::ManifestBuilder; name, start::G4Coordinate,
                          start_reflectivity::Real=NaN,
                          end_reflectivity::Real=NaN,
                          loop_id::Integer=-1, material=:wls,
-                         glue_material=:cement)
+                         glue_material=:cement,
+                         glue_thickness::Real=NaN)
     _register!(b, name)
     mother = _volname(mother)                        # accept a name or an entry
     entry = FiberEntry(
@@ -212,6 +215,7 @@ function add_fiber_bent!(b::ManifestBuilder; name, start::G4Coordinate,
         glued = glued,
         glue_file    = glued ? _matfile(b, glue_material) : "",
         glue_profile = glued ? String(glue_profile) : "",
+        glue_thickness = glued ? Float64(glue_thickness) : NaN,
         start_reflectivity = Float64(start_reflectivity),
         end_reflectivity = Float64(end_reflectivity),
         loop_id = Int(loop_id))
@@ -238,6 +242,7 @@ function add_fiber_routed!(b::ManifestBuilder; name, start::G4DirectedPoint,
                     start_reflectivity::Real=NaN,
                     end_reflectivity::Real=NaN,
                     material=:wls, glue_material=:cement,
+                    glue_thickness::Real=NaN,
                     loop_id::Integer=new_loop_id!(b))
     mother = _volname(mother)                        # accept a name or an entry
     reference = _fiber_frame(start, stop, mother, name)
@@ -248,6 +253,7 @@ function add_fiber_routed!(b::ManifestBuilder; name, start::G4DirectedPoint,
         reference = reference, glued = glued,
         glue_file = glued ? _matfile(b, glue_material) : "",
         glue_profile = glued ? String(glue_profile) : "",
+        glue_thickness = glued ? Float64(glue_thickness) : NaN,
         start_reflectivity = start_reflectivity,
         end_reflectivity = end_reflectivity,
         loop_id = Int(loop_id))
@@ -261,8 +267,8 @@ end
 """
     add_fiber_path!(b; name, waypoints, min_radius, plane_normal=nothing,
                material=:wls, glued=false, glue_profile="round",
-               glue_material=:cement, loop_id=new_loop_id!(b),
-               continuity_tol=1e-3) -> Vector{FiberEntry}
+               glue_material=:cement, glue_thickness=NaN,
+               loop_id=new_loop_id!(b), continuity_tol=1e-3) -> Vector{FiberEntry}
 
 Thread one continuous fibre through `waypoints` and append it as a `loop_id`-
 tagged run of `FiberEntry`s. Each waypoint is a [`G4Coordinate`](@ref) (a free
@@ -282,11 +288,23 @@ Each piece's endpoints are emitted in its **mother's** local frame (with
 endpoints frame-correct for non-origin scintillators and avoids GODDESS's
 "reference is neither mother nor a child of mother" warning. Returns the
 appended segment entries. Errors on a tangent kink at a pinned waypoint.
+
+`glued` embeds the fibre in an [`add_fiber_straight!`](@ref)-style cement (or
+air) layer, but **only for the pieces that land inside a scintillator** — a
+routed path is mostly free-space routing, where an embedment would be
+physically meaningless and would collide with the neighbouring runs it is
+bundled against. Use [`add_fiber_straight!`](@ref) / [`add_fiber_bent!`](@ref)
+if you need per-segment control. `glue_thickness` (a length in mm) is how far
+the embedment extends beyond the fibre surface; it overrides the glue material
+file's `d_layer`. Note that a *fixed groove* means a different thickness for
+every fibre diameter, which is why this is a geometry knob and not a material
+property: for a groove of diameter `D`, pass `(D - fibre_diameter) / 2`.
 """
 function add_fiber_path!(b::ManifestBuilder; name, waypoints, min_radius,
                          plane_normal=nothing, material=:wls,
                          glued::Bool=false, glue_profile="round",
                          glue_material=:cement,
+                         glue_thickness::Real=NaN,
                          start_reflectivity::Real=NaN,
                          end_reflectivity::Real=NaN,
                          loop_id::Integer=new_loop_id!(b),
@@ -300,6 +318,7 @@ function add_fiber_path!(b::ManifestBuilder; name, waypoints, min_radius,
     mat   = _matfile(b, material)
     gfile = glued ? _matfile(b, glue_material) : ""
     gprof = glued ? String(glue_profile) : ""
+    gthick = glued ? Float64(glue_thickness) : NaN
     npieces = length(pieces)
     # World-frame endpoints from the router are lowered into each piece's
     # mother frame so the FiberEntry's `reference` can stay empty (i.e. the
@@ -311,6 +330,11 @@ function add_fiber_path!(b::ManifestBuilder; name, waypoints, min_radius,
     for (k, (seg, mother)) in enumerate(pieces)
         ename = "$(String(name))_$(k)"
         _register!(b, ename)
+        # Glue only the pieces actually inside a scintillator: an embedment
+        # around free-space routing is physically meaningless (the world is
+        # vacuum) and would overlap the neighbouring runs this path is
+        # bundled with at the readout end.
+        pglued = glued && mother != "world"
         if mother == "world"
             sstart, sstop, sbaxis = Tuple(seg.start), Tuple(seg.stop), Tuple(seg.bend_axis)
         else
@@ -329,7 +353,9 @@ function add_fiber_path!(b::ManifestBuilder; name, waypoints, min_radius,
             start = sstart, stop = sstop,
             bend_angle = seg.bend_angle, bend_axis = sbaxis,
             material_file = mat, reference = "",        # mother is the reference
-            glued = glued, glue_file = gfile, glue_profile = gprof,
+            glued = pglued, glue_file = pglued ? gfile : "",
+            glue_profile = pglued ? gprof : "",
+            glue_thickness = pglued ? gthick : NaN,
             start_reflectivity = k == 1       ? Float64(start_reflectivity) : NaN,
             end_reflectivity   = k == npieces ? Float64(end_reflectivity)   : NaN,
             loop_id = Int(loop_id))
@@ -589,10 +615,12 @@ and continues, `:silent` skips the report.
 
 `casing` defaults to the builder's stored casing (set via [`add_casing!`](@ref);
 disabled when not called). Pass an explicit `CasingSpec` to override.
-`clearance` is the fibre-fibre minimum-separation threshold; it defaults to the
-actual fibre diameter read from the builder's WLS material (rather than a
-hard-coded 1 mm), so a design with a thicker fibre is checked against its true
-size.
+`clearance` is the fibre-fibre minimum-separation threshold for *bare* fibres;
+it defaults to the actual fibre diameter read from the builder's WLS material
+(rather than a hard-coded 1 mm), so a design with a thicker fibre is checked
+against its true size. [`check_geometry`](@ref) adds each glued segment's
+embedment on top of it per pair, so a fibre sitting in a groove is required to
+keep its groove clear without imposing that margin on its bare neighbours.
 """
 function to_manifest(b::ManifestBuilder; setup_label::AbstractString="",
                      casing::CasingSpec=b.casing, check::Symbol=:error,

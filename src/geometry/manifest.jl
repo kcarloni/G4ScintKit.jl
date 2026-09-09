@@ -48,6 +48,7 @@ Base.@kwdef struct FiberEntry <: PlacementEntry
     glued::Bool = false
     glue_file::String = ""
     glue_profile::String = ""
+    glue_thickness::Float64 = NaN                        # NaN = use the glue file's `d_layer`
     start_reflectivity::Float64 = NaN                    # NaN = SetFibreStartPointReflectivity not called
     end_reflectivity::Float64 = NaN                      # NaN = SetFibreEndPointReflectivity not called
     loop_id::Int = -1                                    # -1 = print length individually
@@ -262,6 +263,9 @@ function _write_entry(io::IO, f::FiberEntry, root=nothing)
     # compatibility with existing files that always carry it.
     if !isnan(f.start_reflectivity)
         print(io, " start_refl=", _numstr(f.start_reflectivity))
+    end
+    if !isnan(f.glue_thickness)
+        print(io, " glue_thickness=", _numstr(f.glue_thickness))
     end
     print(io,
         " end_refl=", _numstr(f.end_reflectivity),
