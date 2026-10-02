@@ -196,6 +196,27 @@ end
         @test data.input.event_id == [1, 2, 1, 2, 3]
     end
 
+    @testset "load: sipm_counts (one row per event per SiPM)" begin
+        path = tempname() * ".h5"
+        _make_fixture(path; nevents=2)
+        h5open(path, "r+") do f
+            _write_group!(f["g4run_0"], "sipm_counts", (
+                g4event_id = Int32[0, 0, 1, 1],
+                sipm_name  = ["sipm_0", "sipm_1", "sipm_0", "sipm_1"],
+                n_absorbed = Int32[12, 0, 7, 3],
+            ))
+        end
+        @test :sipm_counts in ALL_GROUPS
+        data = load(path)                        # default groups include it
+        @test haskey(data, :sipm_counts)
+        sc = data.sipm_counts
+        @test propertynames(sc) == (:event_id, :sipm_name, :n_absorbed, :run_id)
+        @test sc.sipm_name  == ["sipm_0", "sipm_1", "sipm_0", "sipm_1"]
+        @test sc.n_absorbed == [12, 0, 7, 3]
+        @test sc.event_id   == [0, 0, 1, 1]
+        rm(path; force=true)
+    end
+
     @testset "available_groups" begin
         path = tempname() * ".h5"
         _make_fixture(path)
@@ -205,13 +226,13 @@ end
 end
 
 @testset "bundled designs build deterministically" begin
-    # Including the design files defines B3Spec / B4Spec at top-level and
+    # Including the design files defines SingleBarSpec / MultiBarSpec at top-level and
     # extends G4ScintKit.build_manifest for each. Exercises the full
     # ManifestBuilder + assembly + serializer stack against real geometry.
-    include(joinpath(@__DIR__, "..", "examples", "designs", "B3.jl"))
-    include(joinpath(@__DIR__, "..", "examples", "designs", "B4.jl"))
+    include(joinpath(@__DIR__, "..", "examples", "designs", "21_single_bar.jl"))
+    include(joinpath(@__DIR__, "..", "examples", "designs", "22_multi_bar.jl"))
 
-    for spec in (B3Spec(), B4Spec())
+    for spec in (SingleBarSpec(), MultiBarSpec())
         m1 = build_manifest(spec)
         @test m1 isa GeometryManifest
         @test !isempty(m1.placements)
@@ -390,6 +411,263 @@ end
             coupling_normal=(0.0, 0.0, -1.0),
             coupling_pos=G4Coordinate((0.0, 0.0, 0.0), "f"),
             coupling_width=0.25)
+end
+
+@testset "ring tiles and direct SiPM readout" begin
+    include(joinpath(@__DIR__, "..", "examples", "designs", "12_ring.jl"))
+    include(joinpath(@__DIR__, "..", "examples", "designs", "11_block.jl"))
+    examples = joinpath(@__DIR__, "..", "..", "g4scintkit", "examples")
+
+    @testset "ScintEntry ring keys serialise like ManifestFile::Write" begin
+        common = (name="r", material_file="m.properties")
+        line(e) = split(sprint(write_manifest,
+                    GeometryManifest(placements=PlacementEntry[e])), '\n')[5]
+        # box: no shape keys at all
+        @test endswith(line(ScintEntry(; common..., dims=(400.0, 400.0, 10.0))),
+                       " dims=400,400,10 pos=0,0,0 rot=1,0,0,0,1,0,0,0,1 mother=world " *
+                       "material=m.properties sensitive=0")
+        ring(; kw...) = ScintEntry(; common...,
+            shape=RingShape(; rmin=100.0, rmax=200.0, thickness=10.0, kw...))
+        l = line(ring(flats=[0.0, π], flat_width=8.0))
+        @test occursin(" dims=400,400,10 ", l)            # dims = bounding box
+        @test endswith(l,
+            " sensitive=0 shape=ring rmin=100 rmax=200 thickness=10 flats=0,3.1415926535897931 flat_width=8")
+        # empty flats, no flat_width: `flats=` written empty, flat_width omitted
+        @test endswith(line(ring()), " thickness=10 flats=")
+    end
+
+    @testset "ScintShape: construction, equality, accessors" begin
+        r1 = RingShape(rmin=10u"cm", rmax=20u"cm", thickness=1u"cm",
+                       flats=[0.0, 90u"°"], flat_width=8u"mm")
+        r2 = RingShape(rmin=100.0, rmax=200.0, thickness=10.0,
+                       flats=[0.0, π / 2], flat_width=8.0)
+        @test r1 == r2 && isequal(r1, r2) && hash(r1) == hash(r2)   # structural, not identity
+        @test r1.flats isa Tuple && r1.flats == (0.0, π / 2)
+        @test RingShape(rmin=1, rmax=2, thickness=1, flats=(a for a in (0.0,)),
+                        flat_width=0.5).flats == (0.0,)                  # any iterable
+        # -0.0 vs 0.0: whatever == says, hash agrees
+        z1 = RingShape(rmin=100.0, rmax=200.0, thickness=10.0, flats=[0.0], flat_width=8.0)
+        z2 = RingShape(rmin=100.0, rmax=200.0, thickness=10.0, flats=[-0.0], flat_width=8.0)
+        @test isequal(z1, z2) == (hash(z1) == hash(z2))
+        @test r1 != RingShape(rmin=100.0, rmax=200.0, thickness=10.0, flats=[0.0], flat_width=8.0)
+        @test RingShape(rmin=100.0, rmax=200.0, thickness=10.0) ==
+              RingShape(rmin=100.0, rmax=200.0, thickness=10.0)    # NaN flat_width
+        @test isnan(RingShape(rmin=1, rmax=2, thickness=1).flat_width)
+        @test length(Set([r1, r2])) == 1
+        @test bounding_dims(r1) == (400.0, 400.0, 10.0)
+        @test BoxShape((1u"cm", 2, 3)) == BoxShape((10.0, 2.0, 3.0))
+        @test bounding_dims(BoxShape((1, 2, 3))) == (1.0, 2.0, 3.0)
+
+        box = ScintEntry(name="b", dims=(1, 2, 3), material_file="x")
+        @test box.shape == BoxShape((1.0, 2.0, 3.0)) && !is_ring(box)
+        @test bounding_dims(box) == (1.0, 2.0, 3.0)
+        ring = ScintEntry(name="r", shape=r1, material_file="x")
+        @test is_ring(ring) && bounding_dims(ring) == (400.0, 400.0, 10.0)
+        # two separately built identical ring tiles are equal, with equal hashes
+        ring2 = ScintEntry(name="r", shape=r2, material_file="x")
+        @test ring == ring2 && isequal(ring, ring2) && hash(ring) == hash(ring2)
+        # dims and shape together, or neither, is an error
+        @test_throws ErrorException ScintEntry(name="r", dims=(400, 400, 10), shape=r1,
+                                               material_file="x")
+        @test_throws ErrorException ScintEntry(name="r", material_file="x")
+
+        # extent / face_center use the bounding box; a ring has z faces only
+        @test extent(ring, :x) == (min=-200.0, max=200.0)
+        @test face_center(ring, :z, :max).pos == (0.0, 0.0, 5.0)
+        @test_throws ErrorException face_center(ring, :x, :max)
+        @test face_center(box, :x, :max).pos == (0.5, 0.0, 0.0)
+
+        # the shape validates itself
+        bad = (rmin=100.0, rmax=200.0, thickness=10.0)
+        @test_throws ErrorException RingShape(; bad..., rmin=200.0)              # rmin >= rmax
+        @test_throws ErrorException RingShape(; bad..., rmin=-1.0)
+        @test_throws ErrorException RingShape(; bad..., thickness=0.0)
+        @test_throws ErrorException RingShape(; bad..., flats=[0.0])            # no flat_width
+        @test_throws ErrorException RingShape(; bad..., flats=[0.0], flat_width=400.0)
+        @test_throws ErrorException RingShape(; bad..., flats=[0.0], flat_width=350.0)  # cuts rmin
+        @test sprint(show, r2) ==
+              "RingShape(rmin=100, rmax=200, thickness=10, flats=[0, 1.5708], flat_width=8)"
+        @test occursin("ring", sprint(show, MIME"text/plain"(), ring))
+    end
+
+    @testset "designs reproduce the hand-written examples byte-exactly" begin
+        for (spec, file) in ((RingSpec(n_sipm=4), "ring_4sipm.manifest"),
+                             (BlockSpec(sipm_end=:short), "block_short_end.manifest"))
+            @test sprint(write_manifest, build_manifest(spec)) ==
+                  read(joinpath(examples, file), String)
+        end
+    end
+
+    @testset "variants build, are deterministic and pass check_geometry" begin
+        for spec in (RingSpec(n_sipm=1), RingSpec(n_sipm=4, thickness=2u"cm"),
+                     BlockSpec(sipm_end=:long), BlockSpec(thickness=2u"cm"))
+            m = build_manifest(spec)
+            @test check_geometry(m) === m
+            @test sprint(write_manifest, m) == sprint(write_manifest, build_manifest(spec))
+            @test [typeof(p) for p in m.placements] ==
+                  [ScintEntry; fill(SipmEntry, length(sipms(m))); WrapEntry]
+            @test all(sp -> sp.fiber == only(scintillators(m)).name && !sp.fiber_is_base,
+                      sipms(m))
+        end
+        r1 = build_manifest(RingSpec(n_sipm=1))
+        @test only(scintillators(r1)).shape == RingShape(rmin=10u"cm", rmax=20u"cm",
+            thickness=1u"cm", flats=[0.0], flat_width=8u"mm")
+        @test only(sipms(r1)).name == "sipm_0"
+        long = only(sipms(build_manifest(BlockSpec(sipm_end=:long))))
+        @test long.rel_pos == (50.25, 0.0, 0.0) && long.face_dir == (-1.0, 0.0, 0.0)
+    end
+
+    @testset "bad inputs are rejected" begin
+        @test_throws ErrorException RingSpec(n_sipm=3)
+        @test_throws ErrorException BlockSpec(sipm_end=:foo)
+
+        b = ManifestBuilder(RingSpec())
+        ring_kw = (rmin=10u"cm", rmax=20u"cm", thickness=1u"cm")
+        # a ring with inconsistent dims, the old loose ring keys, or a bare symbol
+        @test_throws ErrorException add_scint!(b; name="r",
+            shape=:ring, ring_kw..., dims=(400, 400, 20))
+        @test_throws ErrorException add_scint!(b; name="r", dims=(400, 400, 10),
+            rmax=20u"cm")
+        @test_throws ErrorException add_scint!(b; name="r", shape=:ring)
+        @test_throws ErrorException add_scint!(b; name="r")                 # no dims
+        @test isempty(b.placements)
+        # dims and shape together are rejected even when they agree
+        @test_throws ErrorException add_scint!(b; name="r", shape=:ring, ring_kw...,
+            dims=(40u"cm", 40u"cm", 1u"cm"))
+        @test isempty(b.placements)
+
+        r = add_scint!(b; name="r", shape=:ring, ring_kw..., flats=[0.0],
+                       flat_width=8u"mm")
+        @test bounding_dims(r) == (400.0, 400.0, 10.0)     # derived bounding box
+        sipm_kw = (fiber=r, face_dir=(-1, 0, 0),
+                   rel_pos=G4Coordinate((200.21, 0, 0), r), edge_length=6u"mm",
+                   coupling_normal=(0, 0, 1), coupling_width=0.25u"mm")
+        # scintillator as the coupling base (fiber_is_base=true) crashes GODDESS
+        @test_throws ErrorException add_sipm!(b; name="s", sipm_kw...,
+            coupling_pos=G4Coordinate((0, 0, 0), r))
+        # ... and is caught for a hand-built entry too
+        bad = SipmEntry(name="s", ref_volume="r", face_dir=(-1.0, 0.0, 0.0),
+            rel_pos=(200.21, 0.0, 0.0), edge_length=6.0, fiber="r",
+            coupling_normal=(0.0, 0.0, 1.0), coupling_pos=(0.0, 0.0, 0.0),
+            coupling_width=0.25, fiber_is_base=true)
+        @test_throws ErrorException G4ScintKit._validate_references(
+            PlacementEntry[r, bad])
+
+        # a direct-readout SiPM after its scintillator's wrapping is rejected
+        add_wrapping!(b; scint=r)
+        add_sipm!(b; name="s", sipm_kw..., coupling_pos=G4Coordinate((0, 0, 0.3775), "s"))
+        @test_throws ErrorException to_manifest(b)
+    end
+
+    @testset "overlapping flats warn once per add_scint!, but are accepted" begin
+        ring_kw = (rmin=10u"cm", rmax=20u"cm", thickness=1u"cm",
+                   flat_width=8u"mm")             # each flat spans ~2.29°
+        @test_logs RingShape(; ring_kw..., flats=[0.0, deg2rad(2)])  # constructing is silent
+        b = ManifestBuilder(RingSpec())
+        # @test_logs matches the whole log, so each warning fires exactly once
+        @test_logs (:warn, r"'close'.*cut into each other") add_scint!(b; name="close",
+            shape=:ring, ring_kw..., flats=[0.0, deg2rad(2)])
+        @test_logs (:warn, r"cut into each other") add_scint!(b; name="wrap",
+            shape=:ring, ring_kw..., flats=[deg2rad(359), deg2rad(1)])  # across 0°
+        @test_logs add_scint!(b; name="apart", shape=:ring, ring_kw..., flats=[0.0, π / 2])
+        @test length(b.placements) == 3
+        # re-validation at to_manifest time does not warn again
+        @test_logs G4ScintKit._validate_references(b.placements)
+        # the same shape for another tile warns for that tile too
+        @test_logs (:warn, r"'again'") add_scint!(b; name="again",
+            shape=:ring, ring_kw..., flats=[0.0, deg2rad(2)])
+    end
+
+    @testset "add_scint!: shape=:name with the shape's keywords" begin
+        b = ManifestBuilder(RingSpec())
+        ring_kw = (rmin=10u"cm", rmax=20u"cm", thickness=1u"cm")
+        r = add_scint!(b; name="r", shape=:ring, ring_kw..., flats=[0.0], flat_width=8u"mm",
+                       pos=G4Coordinate((1.0, 2.0, 3.0), "world"), sensitive=false)
+        @test r.shape == RingShape(; ring_kw..., flats=[0.0], flat_width=8u"mm")
+        @test r.pos == (1.0, 2.0, 3.0) && !r.sensitive && r.mother == "world"
+        box = add_scint!(b; name="box", dims=(1u"cm", 2, 3))          # default shape=:box
+        @test box.shape == BoxShape((10.0, 2.0, 3.0))
+        @test add_scint!(b; name="box2", shape=:box, dims=(10, 2, 3)).shape == box.shape
+        @test length(b.placements) == 3
+
+        msg(f) = try f(); "" catch e; sprint(showerror, e) end
+        # an unknown shape lists the known ones
+        m = msg(() -> add_scint!(b; name="x", shape=:hexagon, dims=(1, 1, 1)))
+        @test occursin("unknown shape :hexagon", m) && occursin(":box, :ring", m)
+        # a built shape is rejected, pointing at the keyword form
+        m = msg(() -> add_scint!(b; name="x", shape=RingShape(; ring_kw...)))
+        @test occursin("shape=:ring", m)
+        # a misspelled placement keyword: named, with the valid keywords listed
+        m = msg(() -> add_scint!(b; name="x", dims=(1, 1, 1), materal=:scint))
+        @test occursin("`materal`", m) && occursin("material", m) &&
+              occursin("for shape=:box: dims", m)
+        # a misspelled ring keyword
+        m = msg(() -> add_scint!(b; name="x", shape=:ring, rmn=10u"cm", rmax=20u"cm",
+                                 thickness=1u"cm"))
+        @test occursin("`rmn`", m) && occursin("pos", m) &&
+              occursin("for shape=:ring: rmin, rmax, thickness, flats, flat_width", m)
+        # a missing shape keyword
+        @test occursin("needs `rmin`", msg(() -> add_scint!(b; name="x", shape=:ring,
+                                                            rmax=20u"cm", thickness=1u"cm")))
+        @test length(b.placements) == 3                  # nothing added by the failures
+    end
+
+    @testset "RingShape: an integer flats is a count of evenly spaced flats" begin
+        kw = (rmin=100.0, rmax=200.0, thickness=10.0, flat_width=8.0)
+        four = RingShape(; kw..., flats=4)
+        @test four == RingShape(; kw..., flats=(0, π / 2, π, 3π / 2))
+        @test four.flats === (0.0, π / 2, Float64(π), 3π / 2)  # bit-identical
+        @test four.flats === Tuple(k * π / 2 for k in 0:3)     # RingSpec's old angles
+        @test RingShape(; kw..., flats=1).flats === (0.0,)
+        @test RingShape(; kw..., flats=0).flats === ()
+        @test RingShape(rmin=100.0, rmax=200.0, thickness=10.0, flats=0).flats === ()
+        @test_throws ErrorException RingShape(; kw..., flats=-1)
+        # a bare non-integer number is neither a count nor a list: error, not one flat
+        @test_throws ErrorException RingShape(; kw..., flats=4.0)
+        @test_throws ErrorException RingShape(; kw..., flats=π / 2)
+        @test_throws ErrorException RingShape(; kw..., flats=90u"°")
+        @test RingShape(; kw..., flats=(π / 2,)).flats === (π / 2,)
+        # shape errors raised through add_scint! name the failing tile
+        b = ManifestBuilder(RingSpec())
+        m = try add_scint!(b; name="ring_b", shape=:ring, rmin=100.0, rmax=200.0,
+                           thickness=10.0, flats=4); "" catch err; err.msg end
+        @test occursin("tile 'ring_b'", m) && occursin("flat_width", m)
+        e(f) = sprint(write_manifest, GeometryManifest(placements=PlacementEntry[
+            ScintEntry(name="r", material_file="x", shape=f)]))
+        @test e(four) == e(RingShape(; kw..., flats=(0, π / 2, π, 3π / 2)))
+    end
+
+    @testset "scint_overlaps: a tile inside a ring's hole is not flagged" begin
+        ring = ScintEntry(name="r", material_file="x",
+            shape=RingShape(rmin=100.0, rmax=200.0, thickness=10.0))
+        inner_box  = ScintEntry(name="b", dims=(100.0, 100.0, 10.0), material_file="x")
+        inner_ring = ScintEntry(name="q", material_file="x",
+            shape=RingShape(rmin=50.0, rmax=90.0, thickness=10.0))
+        rim_box    = ScintEntry(name="c", dims=(100.0, 100.0, 10.0),
+            pos=(150.0, 0.0, 0.0), material_file="x")
+        rim_ring   = ScintEntry(name="d", material_file="x", pos=(150.0, 0.0, 0.0),
+            shape=RingShape(rmin=20.0, rmax=60.0, thickness=10.0))
+        ov(a, b) = scint_overlaps(GeometryManifest(placements=PlacementEntry[a, b]))
+        @test isempty(ov(ring, inner_box))
+        @test isempty(ov(inner_box, ring))
+        @test isempty(ov(ring, inner_ring))
+        @test length(ov(ring, rim_box)) == 1
+        @test length(ov(ring, rim_ring)) == 1
+    end
+
+    @testset "add_fiber_path!: a fibre's mother is the ring only inside its material" begin
+        b = ManifestBuilder(RingSpec())
+        ring = add_scint!(b; name="ring", shape=:ring, rmin=100.0, rmax=200.0,
+            thickness=10.0, flats=[0.0], flat_width=100.0)  # axis = world z; flat at x≈193.6
+        mother(nm, a, z) = only(add_fiber_path!(b; name=nm, material="wls.properties",
+            min_radius=10.0, waypoints=[G4Coordinate(a, "world"),
+                                        G4Coordinate(z, "world")])).mother
+        @test mother("hole", (-50, 0, -300), (-50, 0, 300)) == "world"     # through the hole
+        @test mother("annulus", (150, -300, 0), (150, 300, 0)) == "ring"   # embedded in it
+        @test mother("corner", (190, 190, -300), (190, 190, 300)) == "world"  # outside the rim
+        @test mother("flat", (199, -1, -300), (199, -1, 300)) == "world"   # cut away by the flat
+        @test mother("by_flat", (190, -1, -300), (190, -1, 300)) == "ring" # inside the flat
+    end
 end
 
 end  # @testset "G4ScintKit"

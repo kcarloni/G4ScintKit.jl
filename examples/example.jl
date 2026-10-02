@@ -1,7 +1,7 @@
-# Open the B3 design in the Geant4 visualizer.
+# Open the single-bar design in the Geant4 visualizer.
 #
 # Usage (from anywhere):
-#   julia G4ScintKit.jl/examples/run_b3_visu.jl
+#   julia G4ScintKit.jl/examples/example.jl
 #
 # Requires the C++ binary to be built (bash bash_scripts/2_compile.sh) and
 # bash_scripts/setup_paths.sh.example to find your Geant4 install (either
@@ -13,10 +13,10 @@ Pkg.activate(joinpath(@__DIR__, ".."))
 using AstroParticleUnits
 using G4ScintKit
 
-# include the B3 design spec = a single bar with two fibers, leading to one sipm
-include(joinpath(@__DIR__, "designs", "B3.jl"))
+# include the single-bar design spec = a single bar with two fibers, leading to one sipm
+include(joinpath(@__DIR__, "designs", "21_single_bar.jl"))
 
-spec = B3Spec()
+spec = SingleBarSpec()
 
 # from a spec, we build a manifest = detailed description of the detector geometry, for Geant
 manifest = build_manifest( spec )
@@ -28,8 +28,8 @@ fiber_lengths( manifest )
 run_visu( manifest )
 
 # we can also run Geant4 in batch mode: 
-outdir = joinpath(@__DIR__, "out", "B3")
-run_simulation(B3Spec();
+outdir = joinpath(@__DIR__, "out", "single_bar")
+run_simulation(SingleBarSpec();
     outdir = outdir,
     nevents = 10,
     injparticle = "mu-",

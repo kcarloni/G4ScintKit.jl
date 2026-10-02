@@ -19,19 +19,47 @@
 """Abstract supertype for the four manifest placement-entry kinds."""
 abstract type PlacementEntry end
 
-"""A scintillator tile placement. Mirrors C++ `ScintEntry`."""
-Base.@kwdef struct ScintEntry <: PlacementEntry
+"""
+    ScintEntry(; name, dims, pos, rot, mother, material_file, sensitive, g4name)
+    ScintEntry(; name, shape::ScintShape, ...)
+
+A scintillator tile placement. Mirrors C++ `ScintEntry`. The tile's `shape` is
+a [`ScintShape`](@ref): give either `dims` (full (x,y,z) size, mm), which makes
+a [`BoxShape`](@ref), or a `shape` such as a [`RingShape`](@ref) — not both.
+In a design, use [`add_scint!`](@ref) instead. Use [`bounding_dims`](@ref) for
+the tile's extents.
+"""
+struct ScintEntry <: PlacementEntry
     name::String
-    g4name::String = ""                                  # "" = don't call SetScintillatorName
-    dims::NTuple{3,Float64}                              # full dimensions (x,y,z)
-    pos::NTuple{3,Float64} = (0.0, 0.0, 0.0)             # translation in the mother volume
-    rot::NTuple{9,Float64} = (1.0, 0.0, 0.0,             # row-major rotation matrix
-                              0.0, 1.0, 0.0,
-                              0.0, 0.0, 1.0)
-    mother::String = "world"
+    g4name::String                                       # "" = don't call SetScintillatorName
+    shape::ScintShape                                    # BoxShape, RingShape, ...
+    pos::NTuple{3,Float64}                               # translation in the mother volume
+    rot::NTuple{9,Float64}                               # row-major rotation matrix
+    mother::String
     material_file::String
-    sensitive::Bool = false
+    sensitive::Bool
 end
+
+function ScintEntry(; name, g4name="", dims=nothing, shape=nothing,
+                    pos=(0.0, 0.0, 0.0),
+                    rot=(1.0, 0.0, 0.0,  0.0, 1.0, 0.0,  0.0, 0.0, 1.0),
+                    mother="world", material_file, sensitive=false)
+    shape === nothing || dims === nothing ||
+        error("ScintEntry '$name': give `dims` (a box) or `shape`, not both")
+    shape === nothing && dims === nothing &&
+        error("ScintEntry '$name': needs `dims` (a box) or a `shape`")
+    shape = shape === nothing ? BoxShape(dims) : shape
+    return ScintEntry(name, g4name, shape, pos, rot, mother, material_file, sensitive)
+end
+
+bounding_dims(s::ScintEntry) = bounding_dims(s.shape)
+
+"""
+    is_ring(s::ScintEntry) -> Bool
+
+True if `s` is a ring tile (its shape is a [`RingShape`](@ref)).
+"""
+is_ring(s::ScintEntry) = s.shape isa RingShape
 
 """A single fibre segment (straight or circular arc). Mirrors C++ `FiberEntry`.
 `stop` is the segment end point (`end` is reserved in Julia)."""
@@ -63,7 +91,8 @@ Base.@kwdef struct WrapEntry <: PlacementEntry
     cut::Vector{String} = String[]
 end
 
-"""A SiPM photon detector plus its optical coupling to a fibre. Mirrors C++ `SipmEntry`.
+"""A SiPM photon detector plus its optical coupling to the volume it reads out
+(`fiber`: a fibre segment or, for direct readout, a scintillator). Mirrors C++ `SipmEntry`.
 `model` names a g4sipm model alias (see [`SIPM_MODELS`](@ref)); an empty
 `model` means "no g4sipm digitization — use the GODDESS photodetector"."""
 Base.@kwdef struct SipmEntry <: PlacementEntry
@@ -227,13 +256,14 @@ function _write_entry(io::IO, s::ScintEntry, root=nothing)
     print(io, "SCINT",
         " name=", s.name,
         " g4name=", s.g4name,
-        " dims=", _vecstr(s.dims),
+        " dims=", _vecstr(bounding_dims(s)),
         " pos=", _vecstr(s.pos),
         " rot=", _rotstr(s.rot),
         " mother=", s.mother,
         " material=", _material_path(s.material_file, root),
-        " sensitive=", _boolstr(s.sensitive),
-        "\n")
+        " sensitive=", _boolstr(s.sensitive))
+    _shape_keys(io, s.shape)
+    print(io, "\n")
 end
 
 function _write_entry(io::IO, f::FiberEntry, root=nothing)

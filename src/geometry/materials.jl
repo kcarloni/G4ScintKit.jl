@@ -19,6 +19,7 @@ const _SCINT_FILES = Dict(
     "bc452-2pb"  => "Saint-Gobain_BC-452_2perCentLead.properties",
     "bc452-5pb"  => "Saint-Gobain_BC-452_5perCentLead.properties",
     "bc452-10pb" => "Saint-Gobain_BC-452_10perCentLead.properties",
+    "ej200"      => "Eljen_EJ-200.properties",
 )
 
 const _WRAP_FILES = Dict(
@@ -107,6 +108,8 @@ The four `.properties` file paths a detector design needs, resolved once. The
 `spec` form reads the standard abbreviation fields (`goddess_root`,
 `scint_material`, `wrap_material`, `wls_material`, `cement_material`) and
 resolves each against the GODDESS package — the same paths `run.sh` builds.
+A design without fibres may omit `wls_material` / `cement_material`; those
+paths are then `""` and asking the builder for `:wls` / `:cement` errors.
 """
 struct ResolvedMaterials
     scint::String
@@ -120,8 +123,10 @@ function ResolvedMaterials(spec)
     return ResolvedMaterials(
         _resolve_material(root, "Scintillator",  _SCINT_FILES,  spec.scint_material),
         _resolve_material(root, "Scintillator",  _WRAP_FILES,   spec.wrap_material),
-        _resolve_material(root, "Fibre",         _FIBER_FILES,  spec.wls_material),
-        _resolve_material(root, "OpticalCement", _CEMENT_FILES, spec.cement_material),
+        hasproperty(spec, :wls_material) ?
+            _resolve_material(root, "Fibre", _FIBER_FILES, spec.wls_material) : "",
+        hasproperty(spec, :cement_material) ?
+            _resolve_material(root, "OpticalCement", _CEMENT_FILES, spec.cement_material) : "",
     )
 end
 

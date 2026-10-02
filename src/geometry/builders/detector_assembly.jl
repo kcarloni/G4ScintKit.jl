@@ -14,8 +14,9 @@
 
 The x-coordinates of `num_bars` parallel bars, centred on the origin with
 centre-to-centre spacing `pitch` (the full bar width including inter-bar gaps).
-Mirrors the B2/B3 bar layout — for an even `num_bars` the bars straddle the
-origin; for an odd count the layout matches B2's `(num_bars ÷ 2)` convention.
+Mirrors the bar layout of the legacy B2/B3 designs (pre-G4ScintKit) — for an
+even `num_bars` the bars straddle the origin; for an odd count the layout
+matches B2's `(num_bars ÷ 2)` convention.
 """
 function bar_lattice_spacing(num_bars::Integer, pitch::Real)
     num_bars >= 1 ||

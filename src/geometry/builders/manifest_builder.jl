@@ -59,12 +59,15 @@ _dims3(v) = (_to_mm(v[1]), _to_mm(v[2]), _to_mm(v[3]))
 # Resolve a material argument: a `Symbol` keys into the builder's bundle, a
 # string is taken as a literal `.properties` path.
 function _matfile(b::ManifestBuilder, m::Symbol)
-    m === :scint  && return b.materials.scint
-    m === :wrap   && return b.materials.wrap
-    m === :wls    && return b.materials.wls
-    m === :cement && return b.materials.cement
-    error("ManifestBuilder: unknown material key :$m " *
-          "(expected :scint, :wrap, :wls or :cement)")
+    f = m === :scint  ? b.materials.scint  :
+        m === :wrap   ? b.materials.wrap   :
+        m === :wls    ? b.materials.wls    :
+        m === :cement ? b.materials.cement :
+        error("ManifestBuilder: unknown material key :$m " *
+              "(expected :scint, :wrap, :wls or :cement)")
+    isempty(f) && error("ManifestBuilder: no :$m material is set — the spec " *
+        "has no `$(m)_material` field")
+    return f
 end
 _matfile(::ManifestBuilder, m::AbstractString) = String(m)
 
@@ -106,6 +109,12 @@ function _sipm_base(coupling_ref::AbstractString, fiber::AbstractString,
           "('$fiber') or the SiPM itself ('$name')")
 end
 
+_SCINT_BASE_MSG(name, scint) =
+    "ManifestBuilder: SiPM '$name' reads scintillator '$scint' directly with " *
+    "the scintillator as the coupling base (fiber_is_base=true), which " *
+    "crashes GODDESS — give coupling_pos in the SiPM's own frame " *
+    "(G4Coordinate(..., \"$name\")) instead"
+
 """
     new_loop_id!(b::ManifestBuilder) -> Int
 
@@ -124,26 +133,66 @@ end
 #  add_*! — append placements in construction order
 # ---------------------------------------------------------------------------
 
-"""
-    add_scint!(b; name, dims, pos=G4Coordinate((0,0,0),"world"), rot=I,
-               material=:scint, sensitive=true, g4name="") -> ScintEntry
+# add_scint!'s own keywords; everything else belongs to the shape.
+const _SCINT_PLACEMENT_KEYWORDS = (:name, :shape, :pos, :rot, :material, :sensitive, :g4name)
 
-Append a scintillator tile. `dims` is the full (x,y,z) size. `pos` is a
-[`G4Coordinate`](@ref); its reference frame is the tile's mother volume
-(`"world"` or an earlier scintillator). `material` is a key into the builder's
-resolved materials (`:scint`/`:wrap`/`:wls`/`:cement`) or a literal
-`.properties` path.
+# One error naming every unknown keyword, with the valid ones for `shape`.
+function _check_scint_keywords(name, shape::Symbol, kws)
+    valid = _shape_keywords(Val(shape))              # errors for an unknown shape
+    bad = [k for k in kws if !(k in valid)]
+    isempty(bad) && return nothing
+    error("add_scint!: tile '$name' got unknown keyword(s) " *
+          join(("`$k`" for k in bad), ", ") * ". Valid keywords: " *
+          join(_SCINT_PLACEMENT_KEYWORDS, ", ") * "; for shape=$(repr(shape)): " *
+          join(valid, ", "))
+end
+
 """
-function add_scint!(b::ManifestBuilder; name, dims,
+    add_scint!(b; name, shape=:box, pos=G4Coordinate((0,0,0),"world"), rot=I,
+               material=:scint, sensitive=true, g4name="", shape_kw...) -> ScintEntry
+
+Append a scintillator tile. `shape` names its shape, and the remaining keywords
+give that shape's size:
+
+| `shape` | keywords | see |
+|---|---|---|
+| `:box` (default) | `dims`, the full (x,y,z) size | [`BoxShape`](@ref) |
+| `:ring` | `rmin`, `rmax`, `thickness`, `flats=()`, `flat_width` | [`RingShape`](@ref) |
+
+    add_scint!(b; name="bar", dims=(50u"mm", 10u"mm", 1.875u"m"))
+    add_scint!(b; name="ring", shape=:ring, rmin=10u"cm", rmax=20u"cm",
+               thickness=1u"cm", flats=4, flat_width=8u"mm")
+
+`pos` is a [`G4Coordinate`](@ref); its reference frame is the tile's mother
+volume (`"world"` or an earlier scintillator). `rot` orients the tile in that
+frame (a ring lies about its local z axis). `material` is a key into the
+builder's resolved materials (`:scint`/`:wrap`/`:wls`/`:cement`) or a literal
+`.properties` path. The manifest's `dims` is the shape's
+[`bounding_dims`](@ref).
+"""
+function add_scint!(b::ManifestBuilder; name, shape=:box,
                     pos::G4Coordinate=G4Coordinate((0.0, 0.0, 0.0), "world"),
                     rot=_IDENTITY_ROT, material=:scint,
-                    sensitive::Bool=true, g4name::AbstractString="")
-    _register!(b, name)
-    entry = ScintEntry(
+                    sensitive::Bool=true, g4name::AbstractString="", shape_kw...)
+    shape isa Symbol || error("add_scint!: tile '$name' got shape=$(repr(shape)); " *
+        "`shape` is the shape's name ($(_shape_list())) — pass shape=:ring with " *
+        "its keywords (rmin=..., rmax=..., thickness=...) instead of a built shape")
+    _check_scint_keywords(name, shape, keys(shape_kw))
+    shape = try
+        _make_shape(shape; shape_kw...)
+    catch e
+        e isa UndefKeywordError &&
+            error("add_scint!: tile '$name' (shape=$(repr(shape))) needs `$(e.var)`")
+        e isa ErrorException || rethrow()
+        error("add_scint!: tile '$name': " * e.msg)        # name the failing tile
+    end
+    entry = ScintEntry(;
         name = String(name), g4name = String(g4name),
-        dims = _dims3(dims), pos = pos.pos, rot = _ntup9(rot),
+        shape = shape, pos = pos.pos, rot = _ntup9(rot),
         mother = pos.ref, material_file = _matfile(b, material),
         sensitive = sensitive)
+    _warn_shape(shape, entry.name)
+    _register!(b, name)
     push!(b.placements, entry)
     return entry
 end
@@ -385,12 +434,19 @@ end
               coupling_normal, coupling_pos::G4Coordinate, coupling_width,
               model="", edge_length=nothing) -> SipmEntry
 
-Append a SiPM photon detector and its optical coupling to `fiber`. `rel_pos` is
-a [`G4Coordinate`](@ref) whose frame is the SiPM's reference volume (`"world"`
-or an earlier scintillator). `coupling_pos` is a `G4Coordinate` whose frame is
-the optical coupling's base volume — either `fiber` or the SiPM itself
-(`name`); that choice sets `fiber_is_base`. `face_dir` and `coupling_normal`
-are direction vectors in those respective frames.
+Append a SiPM photon detector and its optical coupling to `fiber`, the volume
+it reads out: an earlier fibre segment or, for direct readout, an earlier
+scintillator. `rel_pos` is a [`G4Coordinate`](@ref) whose frame is the SiPM's
+reference volume (`"world"` or an earlier scintillator). `coupling_pos` is a
+`G4Coordinate` whose frame is the optical coupling's base volume — either
+`fiber` or the SiPM itself (`name`); that choice sets `fiber_is_base`.
+`face_dir` and `coupling_normal` are direction vectors in those respective
+frames.
+
+When `fiber` is a scintillator, `coupling_pos` must be in the SiPM's own frame
+(`fiber_is_base = false`): GODDESS crashes with the scintillator as the base.
+Add such a SiPM *before* that scintillator's wrapping so the wrapping is cut
+around it.
 
 `model` is a g4sipm SiPM model alias from [`SIPM_MODELS`](@ref) (empty for
 the GODDESS default photodetector). When `model` is set, `edge_length`
@@ -402,8 +458,11 @@ function add_sipm!(b::ManifestBuilder; name, fiber, face_dir,
                    coupling_pos::G4Coordinate, coupling_width,
                    model::AbstractString = "",
                    edge_length = nothing)
-    _register!(b, name)
     fiber = _volname(fiber)                          # accept a name or an entry
+    fiber_is_base = _sipm_base(coupling_pos.ref, fiber, String(name))
+    fiber_is_base && any(p -> p isa ScintEntry && p.name == fiber, b.placements) &&
+        error(_SCINT_BASE_MSG(name, fiber))
+    _register!(b, name)
     # Validate the model up front so a typo'd alias errors at build time
     # rather than reaching the C++ side.
     isempty(model) || sipm_model_info(model)
@@ -430,7 +489,7 @@ function add_sipm!(b::ManifestBuilder; name, fiber, face_dir,
         coupling_normal = _ntup3(coupling_normal),
         coupling_pos = coupling_pos.pos,
         coupling_width = _to_mm(coupling_width),
-        fiber_is_base = _sipm_base(coupling_pos.ref, fiber, String(name)),
+        fiber_is_base = fiber_is_base,
         model = String(model))
     push!(b.placements, entry)
     return entry
@@ -455,7 +514,7 @@ function _module_extent(placements)
         if e isa ScintEntry && e.mother == "world"
             R = _rotmatrix(e.rot)                  # row-major NTuple{9} -> matrix
             c = SVector{3,Float64}(e.pos...)
-            h = SVector{3,Float64}(e.dims...) ./ 2
+            h = SVector{3,Float64}(bounding_dims(e)) ./ 2
             for sx in (-1.0, 1.0), sy in (-1.0, 1.0), sz in (-1.0, 1.0)
                 grow!(c + R * SVector(sx * h[1], sy * h[2], sz * h[3]))
             end
@@ -575,29 +634,56 @@ end
 # Validate every mother / reference / fiber / scint reference: each must name a
 # volume placed *earlier* in the list. Catches both typos and out-of-order adds
 # — the manifest order is the C++ construction order, so a forward reference
-# would fail in `PlaceManifest`.
+# would fail in `PlaceManifest`. A SiPM's `fiber` may be a fibre or (direct
+# readout) a scintillator; the latter must use the SiPM as the coupling base,
+# must come before that scintillator's wrapping, and needs a world-placed
+# scintillator if it is wrapped (GODDESS only cuts volumes sharing the
+# wrapping's mother).
 function _validate_references(placements)
     all_scints = Set{String}(p.name for p in placements if p isa ScintEntry)
     all_fibers = Set{String}(p.name for p in placements if p isa FiberEntry)
-    scints = Set{String}()                          # scints placed so far
-    fibers = Set{String}()                          # fibres placed so far
+    all_readout = union(all_scints, all_fibers)
+    scints  = Set{String}()                         # scints placed so far
+    readout = Set{String}()                         # fibres + scints placed so far
+    wrapped = Set{String}()                         # scints wrapped so far
+    mother_of = Dict{String,String}()
+    direct  = Dict{String,Vector{String}}()         # scint => SiPMs reading it so far
     for p in placements
         if p isa ScintEntry
+            validate(p.shape, "ManifestBuilder: scint '$(p.name)'")
             p.mother == "world" || _check_ref(
                 "scint", p.name, "mother", p.mother, scints, all_scints)
-            push!(scints, p.name)
+            push!(scints, p.name); push!(readout, p.name)
+            mother_of[p.name] = p.mother
         elseif p isa FiberEntry
             p.mother == "world" || _check_ref(
                 "fiber", p.name, "mother", p.mother, scints, all_scints)
             isempty(p.reference) || p.reference == "world" || _check_ref(
                 "fiber", p.name, "reference", p.reference, scints, all_scints)
-            push!(fibers, p.name)
+            push!(readout, p.name)
         elseif p isa WrapEntry
             _check_ref("wrap", p.scint, "scint", p.scint, scints, all_scints)
+            for sp in get(direct, p.scint, String[])
+                mother_of[p.scint] == "world" || error(
+                    "ManifestBuilder: SiPM '$sp' reads scintillator " *
+                    "'$(p.scint)' directly, but that scintillator is placed in " *
+                    "'$(mother_of[p.scint])'; a wrapped scintillator read out " *
+                    "directly must have mother \"world\"")
+            end
+            push!(wrapped, p.scint)
         elseif p isa SipmEntry
             p.ref_volume == "world" || _check_ref(
                 "sipm", p.name, "ref_volume", p.ref_volume, scints, all_scints)
-            _check_ref("sipm", p.name, "fiber", p.fiber, fibers, all_fibers)
+            _check_ref("sipm", p.name, "fiber", p.fiber, readout, all_readout)
+            if p.fiber in scints
+                p.fiber_is_base && error(_SCINT_BASE_MSG(p.name, p.fiber))
+                p.fiber in wrapped && error(
+                    "ManifestBuilder: SiPM '$(p.name)' reads scintillator " *
+                    "'$(p.fiber)' directly but is placed after its wrapping, " *
+                    "so the wrapping would not be cut around it — add the " *
+                    "SiPM before add_wrapping!")
+                push!(get!(direct, p.fiber, String[]), p.name)
+            end
         end
     end
     return nothing
@@ -617,14 +703,16 @@ and continues, `:silent` skips the report.
 disabled when not called). Pass an explicit `CasingSpec` to override.
 `clearance` is the fibre-fibre minimum-separation threshold for *bare* fibres;
 it defaults to the actual fibre diameter read from the builder's WLS material
-(rather than a hard-coded 1 mm), so a design with a thicker fibre is checked
+(rather than a hard-coded 1 mm; 1 mm when the design has no WLS material), so a
+design with a thicker fibre is checked
 against its true size. [`check_geometry`](@ref) adds each glued segment's
 embedment on top of it per pair, so a fibre sitting in a groove is required to
 keep its groove clear without imposing that margin on its bare neighbours.
 """
 function to_manifest(b::ManifestBuilder; setup_label::AbstractString="",
                      casing::CasingSpec=b.casing, check::Symbol=:error,
-                     clearance=fiber_cross_section(b.materials.wls).width)
+                     clearance=isempty(b.materials.wls) ? 1.0u"mm" :
+                               fiber_cross_section(b.materials.wls).width)
     _validate_references(b.placements)
     m = GeometryManifest(setup_label = String(setup_label),
                          placements = b.placements, casing = casing)

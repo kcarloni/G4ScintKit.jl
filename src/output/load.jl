@@ -9,6 +9,7 @@
 #          ├── particle_hits/
 #          ├── optical_photons/
 #          ├── sipm_hits/
+#          ├── sipm_counts/
 #          ├── sipm_digi_summary/
 #          └── sipm_voltage_trace/
 #
@@ -19,7 +20,8 @@
 """Group names emitted by the C++ HDF5 writer (see g4scintkit/src/DataProcessing/HDF5Writer.cc).
 Anything appearing here can be passed to `load(...; groups=...)`."""
 const ALL_GROUPS = (:input, :particle_hits, :optical_photons,
-                    :sipm_hits, :sipm_digi_summary, :sipm_voltage_trace)
+                    :sipm_hits, :sipm_counts,
+                    :sipm_digi_summary, :sipm_voltage_trace)
 
 """
     SimulationOutput
@@ -254,6 +256,7 @@ from the returned `SimulationOutput` — test with `haskey(data, :name)`.
 data = load("output/B3_test")
 data.input.init_kinetic_energy             # Vector{Quantity{Float64, …, u"MeV"}}
 data.particle_hits.event_id                # Vector{Int}
+data.sipm_counts.n_absorbed                # photons absorbed, one row per (event, SiPM)
 data.sipm_voltage_trace.voltages           # Matrix or Vector{Vector}, with u"V"
 ```
 """

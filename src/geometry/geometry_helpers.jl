@@ -24,11 +24,12 @@ end
 
 The oriented bounding box of a scintillator tile placed by world transform
 `tf`: `tf`'s translation is the box centre, its rotation columns the box axes,
-and half the tile's `dims` the extents.
+and half the tile's [`bounding_dims`](@ref) the extents (for a ring, its
+bounding box).
 """
 OBB(scint::ScintEntry, tf::Transform) =
     OBB(tf.translation, SMatrix{3,3,Float64,9}(tf.rotation),
-        SVector{3,Float64}(scint.dims) ./ 2)
+        SVector{3,Float64}(bounding_dims(scint)) ./ 2)
 
 # A world point expressed in the box's local (axis-aligned) coordinates.
 _obb_local(box::OBB, p::SVector{3,Float64}) = box.axes' * (p - box.center)
@@ -238,13 +239,14 @@ measured in:
     frame, i.e. both placed in the same volume).
 
 For an axis-aligned tile this is just the two face positions; for a rotated tile
-it is the projected span (the support of the oriented box along the axis).
+it is the projected span (the support of the oriented box along the axis). A ring
+tile is measured by its bounding box.
 """
 function extent(s::ScintEntry, axis::Symbol, ref=:mother)
     k = _axis_index(axis)
     origin, d = _ref_axis(s, k, ref)
     As = _rotmatrix(s.rot)
-    h  = SVector{3,Float64}(s.dims) ./ 2
+    h  = SVector{3,Float64}(bounding_dims(s)) ./ 2
     center = dot(d, SVector{3,Float64}(s.pos) - origin)
     radius = h[1] * abs(dot(As[:, 1], d)) +
              h[2] * abs(dot(As[:, 2], d)) +
@@ -267,14 +269,23 @@ The centre of one face of scintillator tile `s`, as a [`G4Coordinate`](@ref) in
 the tile's mother frame. `axis` is `:x`, `:y` or `:z` and `side` is `:max` (the
 +`axis` face of the tile's *own* frame) or `:min` (the −`axis` face). For an
 axis-aligned tile this is the face at the larger / smaller coordinate; for a
-rotated tile it is still the centre of that local face.
+rotated tile it is still the centre of that local face. A ring tile has flat
+faces only along its own axis, so it accepts only `axis = :z`.
 """
 function face_center(s::ScintEntry, axis::Symbol, side::Symbol)
     k = _axis_index(axis)
     sgn = side === :max ?  1.0 :
           side === :min ? -1.0 :
           error("face_center: side must be :min or :max, got :$side")
-    offset = SVector(ntuple(i -> i == k ? sgn * s.dims[k] / 2 : 0.0, 3)...)
+    _check_face_axis(s.shape, k)
+    offset = SVector(ntuple(i -> i == k ? sgn * bounding_dims(s)[k] / 2 : 0.0, 3)...)
     point  = SVector{3,Float64}(s.pos) + _rotmatrix(s.rot) * offset
     return G4Coordinate(Tuple(point), s.mother)
 end
+
+# Error unless local axis `k` has a flat face whose centre `face_center` can
+# return. Every box face qualifies; a ring only has its two z faces.
+_check_face_axis(::BoxShape, k) = nothing
+_check_face_axis(::RingShape, k) = k == 3 || error(
+    "face_center: a ring tile has flat faces only along its own axis (local z), " *
+    "got axis :$((:x, :y, :z)[k])")

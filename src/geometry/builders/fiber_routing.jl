@@ -279,24 +279,27 @@ function _resolve_path_waypoints(placements, waypoints)
     return out
 end
 
-# World-frame oriented bounding box of every scintillator tile.
+# Every scintillator tile with its world-frame oriented bounding box and shape.
 function _scint_obbs(placements)
     fc = _FrameCache(GeometryManifest(placements = placements))
-    obbs = Tuple{String,OBB}[]
+    obbs = Tuple{String,OBB,ScintShape}[]
     for p in placements
         p isa ScintEntry || continue
         tf = _world_transform(fc, p.name)
         push!(obbs, (p.name, OBB(tf.translation,
                                  SMatrix{3,3,Float64}(tf.rotation),
-                                 SVector{3,Float64}(p.dims) ./ 2)))
+                                 SVector{3,Float64}(bounding_dims(p)) ./ 2),
+                     p.shape))
     end
     return obbs
 end
 
-# Name of the first scintillator OBB containing `p`, else "world".
+# Name of the first scintillator whose shape contains `p`, else "world". The
+# point is taken into the tile's local frame (the OBB's), so a ring's hole and
+# the corners outside its rim do not count.
 function _mother_of(p::SVector{3,Float64}, obbs)
-    for (nm, box) in obbs
-        point_in_obb(p, box) && return nm
+    for (nm, box, shape) in obbs
+        _contains(shape, _obb_local(box, p)) && return nm
     end
     return "world"
 end

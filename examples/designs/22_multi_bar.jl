@@ -1,8 +1,8 @@
 
 """
-    B4Spec(; kwargs...)
+    MultiBarSpec(; kwargs...)
 
-The "B4" design: four scintillator bars with a reflective wrapping. Each bar is
+Four scintillator bars with a reflective wrapping. Each bar is
 read out by two WLS fibers; fibers loop at the back in an AABB AABB pattern
 and meet at the front at a shared SiPM.
 
@@ -10,7 +10,7 @@ Bundled with G4ScintKit as a canonical example exercising:
 multi-bar `add_scint_row!`, looped routing, and a grid-arrangement SiPM bundle.
 Lengths are unitful.
 """
-Base.@kwdef struct B4Spec <: DetectorSpec
+Base.@kwdef struct MultiBarSpec <: DetectorSpec
 
     # scintillator tile (width, thickness, length)
     scint_width::LengthQ     = 4.95u"cm"
@@ -35,7 +35,7 @@ Base.@kwdef struct B4Spec <: DetectorSpec
     cement_material::String = "air1mm"
 end
 
-function G4ScintKit.build_manifest(spec::B4Spec)
+function G4ScintKit.build_manifest(spec::MultiBarSpec)
 
     b = ManifestBuilder(spec)
 
@@ -174,5 +174,5 @@ function G4ScintKit.build_manifest(spec::B4Spec)
         lead_thickness     = spec.lead_thickness
     )
 
-    return to_manifest(b; setup_label = "B4" )
+    return to_manifest(b; setup_label = "multi_bar")
 end

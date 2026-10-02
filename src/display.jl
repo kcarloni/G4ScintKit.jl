@@ -26,9 +26,36 @@ _fmt_tup(t::NTuple{3,<:Real}) = string("(", _fmt(t[1]), ", ", _fmt(t[2]), ", ", 
 #  PlacementEntry — one-line forms (used by lists, arrays, @show)
 # ---------------------------------------------------------------------------
 
+# Scintillator shapes: one-line form, and the extra REPL lines a ScintEntry
+# prints for its shape (none for a box, whose size is the `dims` line).
+Base.show(io::IO, b::BoxShape) = print(io, "BoxShape(", _fmt_tup(b.dims), ")")
+function Base.show(io::IO, r::RingShape)
+    print(io, "RingShape(rmin=", _fmt(r.rmin), ", rmax=", _fmt(r.rmax),
+          ", thickness=", _fmt(r.thickness))
+    isempty(r.flats) || print(io, ", flats=[", join((_fmt(a) for a in r.flats), ", "),
+                              "], flat_width=", _fmt(r.flat_width))
+    print(io, ")")
+end
+
+# Tag appended to a tile's one-line form and placement-list entry.
+_shape_tag(::BoxShape)  = ""
+_shape_tag(::RingShape) = "ring"
+
+_show_shape(::IO, ::BoxShape) = nothing
+function _show_shape(io::IO, r::RingShape)
+    println(io, "  ring          = rmin ", _fmt(r.rmin), ", rmax ", _fmt(r.rmax),
+            ", thickness ", _fmt(r.thickness), " mm")
+    isempty(r.flats) || println(io, "  flats         = ",
+            join((_fmt(a) for a in r.flats), ", "), " rad, width ",
+            _fmt(r.flat_width), " mm")
+    return nothing
+end
+
 function Base.show(io::IO, s::ScintEntry)
-    print(io, "ScintEntry(\"", s.name, "\", dims=", _fmt_tup(s.dims),
+    print(io, "ScintEntry(\"", s.name, "\", dims=", _fmt_tup(bounding_dims(s)),
           ", mother=\"", s.mother, "\"")
+    tag = _shape_tag(s.shape)
+    isempty(tag) || print(io, ", ", tag)
     s.sensitive && print(io, ", sensitive=true")
     print(io, ")")
 end
@@ -62,7 +89,8 @@ end
 function Base.show(io::IO, ::MIME"text/plain", s::ScintEntry)
     println(io, "ScintEntry \"", s.name, "\"")
     isempty(s.g4name)     || println(io, "  g4name        = \"", s.g4name, "\"")
-    println(io, "  dims          = ", _fmt_tup(s.dims), " mm")
+    println(io, "  dims          = ", _fmt_tup(bounding_dims(s)), " mm")
+    _show_shape(io, s.shape)
     println(io, "  pos           = ", _fmt_tup(s.pos), " mm")
     s.rot == (1.0,0.0,0.0, 0.0,1.0,0.0, 0.0,0.0,1.0) ||
         println(io, "  rot           = ", s.rot)
@@ -169,7 +197,9 @@ _entry_id(p::WrapEntry)  = "scint=" * p.scint
 _entry_id(p::SipmEntry)  = p.name
 
 # Compact one-line extra info for the placement list
-_entry_extra(p::ScintEntry) = string("dims=", _fmt_tup(p.dims), p.sensitive ? "  sensitive" : "")
+_entry_extra(p::ScintEntry) = string("dims=", _fmt_tup(bounding_dims(p)),
+                                     isempty(_shape_tag(p.shape)) ? "" : "  " * _shape_tag(p.shape),
+                                     p.sensitive ? "  sensitive" : "")
 function _entry_extra(p::FiberEntry)
     s = "(" * p.kind * ")  mother=" * p.mother
     isempty(p.reference) || (s *= "  ref=" * p.reference)
@@ -217,7 +247,7 @@ function Base.show(io::IO, ::MIME"text/plain", m::GeometryManifest)
 end
 
 # ---------------------------------------------------------------------------
-#  DetectorSpec (covers B1Spec/B2Spec/B3Spec via the abstract type)
+#  DetectorSpec (covers every spec, e.g. SingleBarSpec, via the abstract type)
 # ---------------------------------------------------------------------------
 
 function Base.show(io::IO, ::MIME"text/plain", spec::DetectorSpec)

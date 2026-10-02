@@ -190,6 +190,28 @@ struct ScintOverlap
     mother::String      # the shared mother volume
 end
 
+# True if tile `b` (world transform `tb`) lies entirely inside a hole of tile
+# `a` (world transform `ta`), so the two cannot overlap even though their
+# bounding boxes do. Dispatches on `a`'s shape; a shape with no hole has none.
+_in_hole(a::ScintEntry, ta::Transform, b::ScintEntry, tb::Transform) =
+    _in_hole(a.shape, ta, b, tb)
+_in_hole(::ScintShape, ::Transform, ::ScintEntry, ::Transform) = false
+
+# Ring: `b` must lie strictly within radius `rmin` of the ring's axis. A
+# coaxial-or-parallel ring `b` is bounded by its own cylinder (rmax); anything
+# else by the 8 corners of its bounding box (the box is convex, so corners
+# inside the hole cylinder put the whole box inside it).
+function _in_hole(a::RingShape, ta::Transform, b::ScintEntry, tb::Transform)
+    axis = ta.rotation[:, 3]
+    radial(p) = (d = p - ta.translation; norm(d - dot(d, axis) * axis))
+    if b.shape isa RingShape && abs(dot(axis, tb.rotation[:, 3])) > 1 - 1e-12
+        return radial(tb.translation) + b.shape.rmax < a.rmin
+    end
+    h = _Vec(bounding_dims(b)) ./ 2
+    return all(radial(tb(_Vec(sx * h[1], sy * h[2], sz * h[3]))) < a.rmin
+               for sx in (-1.0, 1.0), sy in (-1.0, 1.0), sz in (-1.0, 1.0))
+end
+
 """
     scint_overlaps(m::GeometryManifest) -> Vector{ScintOverlap}
 
@@ -198,16 +220,22 @@ when they share a mother volume and their oriented boxes (resolved into world
 coordinates) intersect — an overlap in the *active* detector volume, which makes
 Geant4 navigation ambiguous and double-counts or mis-attributes energy deposits.
 
+A ring tile is tested by its bounding box, so the check is conservative: it
+never misses a real overlap but can flag a tile that only sits near the ring's
+rim or flats. The one exception is a tile lying entirely inside the ring's
+central hole, which is recognised and not flagged.
+
 Like [`fiber_clashes`](@ref), only tiles in the same mother are compared.
 """
 function scint_overlaps(m::GeometryManifest)
     fc = _FrameCache(m)
 
     # collect each tile with its world-frame oriented box
-    scints = Tuple{ScintEntry,OBB}[]
+    scints = Tuple{ScintEntry,OBB,Transform}[]
     for p in m.placements
         p isa ScintEntry || continue
-        push!(scints, (p, OBB(p, _world_transform(fc, p.name))))
+        tf = _world_transform(fc, p.name)
+        push!(scints, (p, OBB(p, tf), tf))
     end
 
     # group by mother volume
@@ -219,9 +247,10 @@ function scint_overlaps(m::GeometryManifest)
     overlaps = ScintOverlap[]
     for (mother, ks) in by_mother
         for ii in eachindex(ks), jj in (ii + 1):lastindex(ks)
-            sa, oa = scints[ks[ii]]
-            sb, ob = scints[ks[jj]]
-            if obb_overlap(oa, ob)
+            sa, oa, ta = scints[ks[ii]]
+            sb, ob, tb = scints[ks[jj]]
+            if obb_overlap(oa, ob) &&
+               !_in_hole(sa, ta, sb, tb) && !_in_hole(sb, tb, sa, ta)
                 push!(overlaps, ScintOverlap(sa.name, sb.name, mother))
             end
         end

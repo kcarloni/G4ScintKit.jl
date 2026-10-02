@@ -23,9 +23,11 @@ include("output/load.jl")
 export load, available_groups, ALL_GROUPS, SimulationOutput
 
 # --- geometry: low-level manifest representation ---
+include("geometry/scint_shapes.jl")
+export ScintShape, BoxShape, RingShape, bounding_dims
 include("geometry/manifest.jl")
 export GeometryManifest, PlacementEntry
-export ScintEntry, FiberEntry, WrapEntry, SipmEntry, CasingSpec
+export ScintEntry, FiberEntry, WrapEntry, SipmEntry, CasingSpec, is_ring
 export scintillators, fibers, wraps, sipms
 export fiber_length, fiber_lengths
 export write_manifest

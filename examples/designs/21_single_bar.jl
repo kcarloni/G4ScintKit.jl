@@ -1,15 +1,15 @@
 
 """
-    B3Spec(; kwargs...)
+    SingleBarSpec(; kwargs...)
 
-The "B3" design: a single scintillator tile with a reflective wrapping,
+A single scintillator tile with a reflective wrapping,
 read out by two WLS fibers that meet at a shared SiPM towards the front.
 
 Bundled with G4ScintKit as a canonical example exercising:
 multi-fiber routing via `add_fiber_path!`, `bundle_fiber_endpoints`,
 and `add_bundle_sipm!`. Lengths are unitful.
 """
-Base.@kwdef struct B3Spec <: DetectorSpec
+Base.@kwdef struct SingleBarSpec <: DetectorSpec
 
     # scintillator tile (width, thickness, length)
     scint_width::LengthQ     = 4.95u"cm"
@@ -34,7 +34,7 @@ Base.@kwdef struct B3Spec <: DetectorSpec
     cement_material::String = "air1mm"
 end
 
-function G4ScintKit.build_manifest(spec::B3Spec)
+function G4ScintKit.build_manifest(spec::SingleBarSpec)
 
     b = ManifestBuilder(spec)
 
@@ -150,5 +150,5 @@ function G4ScintKit.build_manifest(spec::B3Spec)
         lead_thickness     = spec.lead_thickness
     )
 
-    return to_manifest(b; setup_label = "B3")
+    return to_manifest(b; setup_label = "single_bar")
 end
