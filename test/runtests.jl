@@ -217,6 +217,47 @@ end
         rm(path; force=true)
     end
 
+    @testset "load: sipm_photons (one row per absorbed photon)" begin
+        path = tempname() * ".h5"
+        _make_fixture(path; nevents=2)
+        h5open(path, "r+") do f
+            _write_group!(f["g4run_0"], "sipm_photons", (
+                g4event_id    = Int32[0, 0, 1],
+                sipm_name     = ["sipm_0", "sipm_1", "sipm_0"],
+                time_ns       = [3.5, 4.25, 7.0],
+                wavelength_nm = [480.0, 510.5, 495.0],
+            ))
+        end
+        @test :sipm_photons in ALL_GROUPS
+        data = load(path)
+        @test haskey(data, :sipm_photons)
+        sp = data.sipm_photons
+        @test propertynames(sp) == (:event_id, :sipm_name, :time, :wavelength, :run_id)
+        @test sp.time       == [3.5, 4.25, 7.0] .* u"ns"
+        @test sp.wavelength == [480.0, 510.5, 495.0] .* u"nm"
+        @test sp.event_id   == [0, 0, 1]
+        rm(path; force=true)
+    end
+
+    @testset "load: empty sipm_photons (option on, zero rows)" begin
+        path = tempname() * ".h5"
+        _make_fixture(path; nevents=2)
+        h5open(path, "r+") do f
+            _write_group!(f["g4run_0"], "sipm_photons", (
+                g4event_id    = Int32[],
+                sipm_name     = String[],
+                time_ns       = Float64[],
+                wavelength_nm = Float64[],
+            ))
+        end
+        data = load(path)
+        @test haskey(data, :sipm_photons)
+        sp = data.sipm_photons
+        @test length(sp) == 0
+        @test propertynames(sp) == (:event_id, :sipm_name, :time, :wavelength, :run_id)
+        rm(path; force=true)
+    end
+
     @testset "available_groups" begin
         path = tempname() * ".h5"
         _make_fixture(path)

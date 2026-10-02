@@ -22,6 +22,7 @@ const _UNIT_SUFFIXES = (
     ("_mV",  u"mV"),
     ("_V",   u"V"),
     # lengths
+    ("_nm",  u"nm"),
     ("_mm",  u"mm"),
     ("_cm",  u"cm"),
     ("_m",   u"m"),
