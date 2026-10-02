@@ -670,4 +670,82 @@ end
     end
 end
 
+@testset "fibre diameter override (manifest `diameter=`)" begin
+    root   = default_goddess_root()
+    fibdir = joinpath(root, "source", "MaterialProperties", "Fibre")
+    y200   = joinpath(fibdir, "Kuraray_Y11-200_round_1mm.properties")
+    q1     = joinpath(fibdir, "Saint-Gobain_BCF-92_quadratic_1mm.properties")
+
+    # The rescaled 0.7 mm file is gone: diameter is a geometry knob now.
+    @test !haskey(G4ScintKit._FIBER_FILES, "y11-300-r07")
+    @test !isfile(joinpath(fibdir, "Kuraray_Y11-300_round_0.7mm.properties"))
+
+    @testset "fiber_cross_section reports the effective width" begin
+        @test fiber_cross_section(y200) == (; profile = :round, width = 1.0u"mm")
+        @test fiber_cross_section(y200; diameter = nothing).width == 1.0u"mm"
+        @test fiber_cross_section(y200; diameter = 0.7u"mm") ==
+              (; profile = :round, width = 0.7u"mm")
+        @test fiber_cross_section(y200; diameter = 0.07u"cm").width ≈ 0.7u"mm"
+        @test fiber_cross_section(y200; diameter = 0.7).width == 0.7u"mm"   # bare number = mm
+        @test fiber_cross_section(q1; diameter = 2u"mm") ==
+              (; profile = :quadratic, width = 2.0u"mm")
+        @test_throws ErrorException fiber_cross_section(y200; diameter = 0.0u"mm")
+        @test_throws ErrorException fiber_cross_section(y200; diameter = -1.0)
+    end
+
+    # Parse a FIBER line's `key=value` tokens (the C++ ManifestFile::Read view).
+    fiber_kv(line) = Dict(split(tok, '='; limit = 2)[1] => split(tok, '='; limit = 2)[2]
+                          for tok in split(line)[2:end])
+    fiber_lines(m) = filter(startswith("FIBER"), split(sprint(write_manifest, m), '\n'))
+
+    function smoke(; diameter = nothing)
+        b = ManifestBuilder(_SmokeSpec())
+        add_scint!(b; name = "s", dims = (50.0, 10.0, 1000.0))
+        add_fiber_straight!(b; name = "f", mother = "s",
+            start = G4Coordinate((0.0, 0.0, 500.0), "s"),
+            stop  = G4Coordinate((0.0, 0.0, -500.0), "s"),
+            glued = true, glue_thickness = 0.5, diameter = diameter)
+        return to_manifest(b; setup_label = "smoke")
+    end
+
+    @testset "manifest round-trip without diameter (old format)" begin
+        m  = smoke()
+        f  = only(filter(p -> p isa FiberEntry, m.placements))
+        @test isnan(f.diameter)
+        ln = only(fiber_lines(m))
+        @test !occursin("diameter=", ln)                  # omitted at default
+        @test !haskey(fiber_kv(ln), "diameter")
+    end
+
+    @testset "manifest round-trip with diameter" begin
+        for d in (0.7u"mm", 0.07u"cm", 0.7)
+            m  = smoke(; diameter = d)
+            f  = only(filter(p -> p isa FiberEntry, m.placements))
+            @test f.diameter ≈ 0.7
+            ln = only(fiber_lines(m))
+            kv = fiber_kv(ln)
+            @test parse(Float64, kv["diameter"]) == f.diameter   # %.17g round-trips
+            # emitted after glue_thickness and before end_refl, as the C++ writer does
+            @test occursin(r" glue_thickness=\S+ diameter=\S+ end_refl=", ln)
+        end
+        @test_throws ErrorException smoke(; diameter = 0.0u"mm")
+    end
+
+    @testset "path builder + bundled designs carry the knob" begin
+        for S in (SingleBarSpec, MultiBarSpec)
+            m0 = build_manifest(S())
+            @test all(f -> isnan(f.diameter), fibers(m0))
+            m7 = build_manifest(S(fiber_diameter = 0.7u"mm"))
+            @test all(f -> f.diameter == 0.7, fibers(m7))
+            @test count(startswith("FIBER"), split(sprint(write_manifest, m7), '\n')) ==
+                  length(fibers(m7))
+            @test all(ln -> occursin(" diameter=0.69999999999999996 ", ln), fiber_lines(m7))
+            # SiPM sized from the effective width: n * d + 1 mm
+            n = S === SingleBarSpec ? 2 : 4
+            @test only(sipms(m7)).edge_length ≈ n * 0.7 + 1
+            @test only(sipms(m0)).edge_length ≈ n * 1.0 + 1
+        end
+    end
+end
+
 end  # @testset "G4ScintKit"

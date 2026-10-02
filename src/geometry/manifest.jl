@@ -72,6 +72,7 @@ Base.@kwdef struct FiberEntry <: PlacementEntry
     bend_angle::Float64 = 0.0                            # bent only
     bend_axis::NTuple{3,Float64} = (0.0, 0.0, 0.0)       # bent only
     material_file::String
+    diameter::Float64 = NaN                              # full fibre width (round: diameter, quadratic: edge length), mm; NaN = use the material file's
     reference::String = ""                               # "" = SetFibreReferenceVolume not called
     glued::Bool = false
     glue_file::String = ""
@@ -296,6 +297,9 @@ function _write_entry(io::IO, f::FiberEntry, root=nothing)
     end
     if !isnan(f.glue_thickness)
         print(io, " glue_thickness=", _numstr(f.glue_thickness))
+    end
+    if !isnan(f.diameter)
+        print(io, " diameter=", _numstr(f.diameter))
     end
     print(io,
         " end_refl=", _numstr(f.end_reflectivity),

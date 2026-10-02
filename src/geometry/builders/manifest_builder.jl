@@ -71,6 +71,16 @@ function _matfile(b::ManifestBuilder, m::Symbol)
 end
 _matfile(::ManifestBuilder, m::AbstractString) = String(m)
 
+# Fibre-width override: `nothing` = use the material file (NaN in the
+# manifest); otherwise a unitful length or a number in mm.
+_diameter_mm(d::Nothing) = NaN
+function _diameter_mm(d)
+    v = _to_mm(d)
+    (isfinite(v) && v > 0) ||
+        error("ManifestBuilder: fibre diameter must be a positive length (got $d)")
+    return v
+end
+
 # Register a placement name; reject empties and duplicates up front.
 function _register!(b::ManifestBuilder, name::AbstractString)
     isempty(name) && error("ManifestBuilder: placement name must be non-empty")
@@ -201,12 +211,20 @@ end
     add_fiber_straight!(b; name, start::G4Coordinate, stop::G4Coordinate,
                         mother="world", glued=false, glue_profile="round",
                         end_reflectivity=NaN, loop_id=-1, material=:wls,
-                        glue_material=:cement) -> FiberEntry
+                        glue_material=:cement, glue_thickness=NaN,
+                        diameter=nothing) -> FiberEntry
 
 Append a straight fibre segment. `start`/`stop` are [`G4Coordinate`](@ref)s and
 must share one reference frame; that frame becomes the entry's `reference`
 (GODDESS frame for the endpoints). `mother` is the volume the fibre is placed
 into and clipped against.
+
+`diameter` (a unitful length or a number in mm; `nothing` = the material
+file's) overrides the fibre's full transverse width — the diameter of a round
+fibre, the edge length of a quadratic one — so one property file per fibre type
+serves every size. It is written to the manifest as `diameter=`. The same
+keyword exists on every fibre builder; use
+`fiber_cross_section(file; diameter)` to get the effective width.
 """
 function add_fiber_straight!(b::ManifestBuilder; name, start::G4Coordinate,
                              stop::G4Coordinate, mother="world",
@@ -214,13 +232,14 @@ function add_fiber_straight!(b::ManifestBuilder; name, start::G4Coordinate,
                              start_reflectivity::Real=NaN,
                              end_reflectivity::Real=NaN, loop_id::Integer=-1,
                              material=:wls, glue_material=:cement,
-                             glue_thickness::Real=NaN)
+                             glue_thickness::Real=NaN, diameter=nothing)
     _register!(b, name)
     mother = _volname(mother)                        # accept a name or an entry
     entry = FiberEntry(
         name = String(name), kind = "straight", mother = mother,
         start = start.pos, stop = stop.pos,
         material_file = _matfile(b, material),
+        diameter = _diameter_mm(diameter),
         reference = _fiber_frame(start, stop, mother, name),
         glued = glued,
         glue_file    = glued ? _matfile(b, glue_material) : "",
@@ -237,7 +256,8 @@ end
     add_fiber_bent!(b; name, start::G4Coordinate, stop::G4Coordinate,
                     bend_angle, bend_axis, mother="world", glued=false,
                     glue_profile="round", end_reflectivity=NaN, loop_id=-1,
-                    material=:wls, glue_material=:cement) -> FiberEntry
+                    material=:wls, glue_material=:cement, glue_thickness=NaN,
+                    diameter=nothing) -> FiberEntry
 
 Append a bent (circular-arc) fibre segment. `start`/`stop` are
 [`G4Coordinate`](@ref)s sharing one reference frame (see
@@ -252,7 +272,7 @@ function add_fiber_bent!(b::ManifestBuilder; name, start::G4Coordinate,
                          end_reflectivity::Real=NaN,
                          loop_id::Integer=-1, material=:wls,
                          glue_material=:cement,
-                         glue_thickness::Real=NaN)
+                         glue_thickness::Real=NaN, diameter=nothing)
     _register!(b, name)
     mother = _volname(mother)                        # accept a name or an entry
     entry = FiberEntry(
@@ -260,6 +280,7 @@ function add_fiber_bent!(b::ManifestBuilder; name, start::G4Coordinate,
         start = start.pos, stop = stop.pos,
         bend_angle = Float64(bend_angle), bend_axis = _ntup3(bend_axis),
         material_file = _matfile(b, material),
+        diameter = _diameter_mm(diameter),
         reference = _fiber_frame(start, stop, mother, name),
         glued = glued,
         glue_file    = glued ? _matfile(b, glue_material) : "",
@@ -276,6 +297,7 @@ end
     add_fiber_routed!(b; name, start::G4DirectedPoint, stop::G4DirectedPoint,
                min_radius, plane_normal=nothing, mother="world", glued=false,
                glue_profile="", material=:wls, glue_material=:cement,
+               glue_thickness=NaN, diameter=nothing,
                loop_id=new_loop_id!(b)) -> Vector{FiberEntry}
 
 Route a smooth bounded-curvature fibre between two endpoints (see
@@ -291,7 +313,7 @@ function add_fiber_routed!(b::ManifestBuilder; name, start::G4DirectedPoint,
                     start_reflectivity::Real=NaN,
                     end_reflectivity::Real=NaN,
                     material=:wls, glue_material=:cement,
-                    glue_thickness::Real=NaN,
+                    glue_thickness::Real=NaN, diameter=nothing,
                     loop_id::Integer=new_loop_id!(b))
     mother = _volname(mother)                        # accept a name or an entry
     reference = _fiber_frame(start, stop, mother, name)
@@ -299,6 +321,7 @@ function add_fiber_routed!(b::ManifestBuilder; name, start::G4DirectedPoint,
                        plane_normal = plane_normal)
     entries = fiber_entries(segs; name = String(name),
         material_file = _matfile(b, material), mother = mother,
+        diameter = _diameter_mm(diameter),
         reference = reference, glued = glued,
         glue_file = glued ? _matfile(b, glue_material) : "",
         glue_profile = glued ? String(glue_profile) : "",
@@ -316,7 +339,7 @@ end
 """
     add_fiber_path!(b; name, waypoints, min_radius, plane_normal=nothing,
                material=:wls, glued=false, glue_profile="round",
-               glue_material=:cement, glue_thickness=NaN,
+               glue_material=:cement, glue_thickness=NaN, diameter=nothing,
                loop_id=new_loop_id!(b), continuity_tol=1e-3) -> Vector{FiberEntry}
 
 Thread one continuous fibre through `waypoints` and append it as a `loop_id`-
@@ -348,12 +371,15 @@ the embedment extends beyond the fibre surface; it overrides the glue material
 file's `d_layer`. Note that a *fixed groove* means a different thickness for
 every fibre diameter, which is why this is a geometry knob and not a material
 property: for a groove of diameter `D`, pass `(D - fibre_diameter) / 2`.
+`diameter` overrides the fibre width for every piece (see
+[`add_fiber_straight!`](@ref)); size the groove from the effective width.
 """
 function add_fiber_path!(b::ManifestBuilder; name, waypoints, min_radius,
                          plane_normal=nothing, material=:wls,
                          glued::Bool=false, glue_profile="round",
                          glue_material=:cement,
                          glue_thickness::Real=NaN,
+                         diameter=nothing,
                          start_reflectivity::Real=NaN,
                          end_reflectivity::Real=NaN,
                          loop_id::Integer=new_loop_id!(b),
@@ -365,6 +391,7 @@ function add_fiber_path!(b::ManifestBuilder; name, waypoints, min_radius,
     isempty(pieces) && error("add_fiber_path!: routed path has no segments")
 
     mat   = _matfile(b, material)
+    diam  = _diameter_mm(diameter)
     gfile = glued ? _matfile(b, glue_material) : ""
     gprof = glued ? String(glue_profile) : ""
     gthick = glued ? Float64(glue_thickness) : NaN
@@ -401,7 +428,8 @@ function add_fiber_path!(b::ManifestBuilder; name, waypoints, min_radius,
             mother = mother,
             start = sstart, stop = sstop,
             bend_angle = seg.bend_angle, bend_axis = sbaxis,
-            material_file = mat, reference = "",        # mother is the reference
+            material_file = mat, diameter = diam,
+            reference = "",                             # mother is the reference
             glued = pglued, glue_file = pglued ? gfile : "",
             glue_profile = pglued ? gprof : "",
             glue_thickness = pglued ? gthick : NaN,
@@ -689,6 +717,28 @@ function _validate_references(placements)
     return nothing
 end
 
+# Default fibre-fibre clearance: the widest fibre actually placed — its
+# `diameter` override when set, else its material file's width — falling back
+# to the WLS material's width (1 mm without one) when no fibre's width can be
+# determined (e.g. no fibres yet, or material paths relative to GODDESS).
+function _default_clearance(b::ManifestBuilder)
+    widths = Float64[]
+    filewidth = Dict{String,Float64}()               # read each material file once
+    for p in b.placements
+        p isa FiberEntry || continue
+        if !isnan(p.diameter)
+            push!(widths, p.diameter)
+        elseif isfile(p.material_file)
+            push!(widths, get!(filewidth, p.material_file) do
+                _to_mm(fiber_cross_section(p.material_file).width)
+            end)
+        end
+    end
+    isempty(widths) || return maximum(widths) * u"mm"
+    return isempty(b.materials.wls) ? 1.0u"mm" :
+           fiber_cross_section(b.materials.wls).width
+end
+
 """
     to_manifest(b::ManifestBuilder; setup_label="", casing=b.casing,
                 check=:error, clearance=<fibre diameter>) -> GeometryManifest
@@ -702,17 +752,17 @@ and continues, `:silent` skips the report.
 `casing` defaults to the builder's stored casing (set via [`add_casing!`](@ref);
 disabled when not called). Pass an explicit `CasingSpec` to override.
 `clearance` is the fibre-fibre minimum-separation threshold for *bare* fibres;
-it defaults to the actual fibre diameter read from the builder's WLS material
-(rather than a hard-coded 1 mm; 1 mm when the design has no WLS material), so a
-design with a thicker fibre is checked
+it defaults to the widest fibre actually placed — its `diameter` override when
+set, else the width read from its material file — falling back to the builder's
+WLS material (rather than a hard-coded 1 mm; 1 mm when the design has no WLS
+material), so a design with a thicker fibre is checked
 against its true size. [`check_geometry`](@ref) adds each glued segment's
 embedment on top of it per pair, so a fibre sitting in a groove is required to
 keep its groove clear without imposing that margin on its bare neighbours.
 """
 function to_manifest(b::ManifestBuilder; setup_label::AbstractString="",
                      casing::CasingSpec=b.casing, check::Symbol=:error,
-                     clearance=isempty(b.materials.wls) ? 1.0u"mm" :
-                               fiber_cross_section(b.materials.wls).width)
+                     clearance=_default_clearance(b))
     _validate_references(b.placements)
     m = GeometryManifest(setup_label = String(setup_label),
                          placements = b.placements, casing = casing)

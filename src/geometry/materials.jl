@@ -35,7 +35,6 @@ const _FIBER_FILES = Dict(
     "y11-200-r1-sc" => "Kuraray_Y11-200_round_1mm_singleClad.properties",
     "y11-200-s1-sc" => "Kuraray_Y11-200_square_1mm_singleClad.properties",
     "y11-300-r1"    => "Kuraray_Y11-300_round_1mm.properties",
-    "y11-300-r07"   => "Kuraray_Y11-300_round_0.7mm.properties",
     "bcf10-ms1"     => "Saint-Gobain_BCF-10_multi_square_1mm.properties",
     "bcf92-r1"      => "Saint-Gobain_BCF-92_round_1mm.properties",
     "bcf92-r1-sc"   => "Saint-Gobain_BCF-92_round_1mm_singleClad.properties",
@@ -162,18 +161,35 @@ function _parse_length_mm(s::AbstractString)
 end
 
 """
-    fiber_cross_section(properties_file) -> (; profile::Symbol, width::Float64)
+    fiber_cross_section(properties_file; diameter=nothing)
+        -> (; profile::Symbol, width::LengthQ)
 
 Read a fibre's transverse geometry from its GODDESS `.properties` file.
-`profile` is `:round` or `:quadratic`; `width` is the full transverse size in
-millimetres — `2 × radius` for a round fibre, `edge_length` for a quadratic
-one. Lets a `build_manifest` derive the fibre diameter from the chosen
+`profile` is `:round` or `:quadratic`; `width` is the full transverse size
+(a unitful length in mm) — `2 × radius` for a round fibre, `edge_length` for a
+quadratic one. Lets a `build_manifest` derive the fibre diameter from the chosen
 `wls_material` rather than hard-coding it.
+
+`diameter` is the geometry-level override that a manifest `FIBER` line carries
+as `diameter=` (see the `diameter` keyword of [`add_fiber_path!`](@ref) and
+friends): when given (a unitful length, or a number in mm), `width` reports
+that effective width instead of the file's, so a design can size holes,
+pitches and clearances from what GODDESS will actually build. `nothing` (the
+default) reports the file's own width.
 """
-function fiber_cross_section(properties_file::AbstractString)
+function fiber_cross_section(properties_file::AbstractString; diameter=nothing)
     isfile(properties_file) ||
         error("fiber_cross_section: no such file: $properties_file")
     profile = Symbol(_read_property(properties_file, "profile"))
+    if diameter !== nothing
+        profile in (:round, :quadratic) ||
+            error("fiber_cross_section: unknown profile '$profile' in " *
+                  "$properties_file (expected round or quadratic)")
+        d = _to_mm(diameter)
+        (isfinite(d) && d > 0) ||
+            error("fiber_cross_section: diameter override must be a positive length (got $diameter)")
+        return (; profile = profile, width = d * u"mm")
+    end
     if profile === :round
         width = 2 * _parse_length_mm(_read_property(properties_file, "radius")) * u"mm"
     elseif profile === :quadratic

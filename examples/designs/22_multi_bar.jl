@@ -21,6 +21,12 @@ Base.@kwdef struct MultiBarSpec <: DetectorSpec
     aluminum_thickness::LengthQ = 0.0u"mm"
     lead_thickness::LengthQ     = 0.0u"mm"
 
+    # fibre diameter (full width; edge length for a quadratic fibre). `nothing`
+    # uses the size in the `wls_material` property file; set it to build that
+    # same fibre type at another diameter (written to the manifest as
+    # `diameter=`, and used for the bundle pitch and SiPM size below).
+    fiber_diameter::Union{Nothing,LengthQ} = nothing
+
     # SiPM model. Empty string = the GODDeSS generic photon detector, an
     # idealised tile sized to the fibre bundle. Set to a `SIPM_MODELS` alias
     # (e.g. "hamamatsu-s12573-100c") for a realistic g4sipm model, whose die
@@ -42,7 +48,8 @@ function G4ScintKit.build_manifest(spec::MultiBarSpec)
     # ---------------------------------------
     # set up placement + property constants
 
-    fiber_diameter = fiber_cross_section(b.materials.wls).width
+    fiber_diameter = fiber_cross_section(b.materials.wls;
+                                         diameter = spec.fiber_diameter).width
     fiber_min_radius = 5.0u"cm"
     fiber_length_buffer = 1.0u"mm"
     fiber_offcenter_shift = spec.scint_width / 4
@@ -150,6 +157,7 @@ function G4ScintKit.build_manifest(spec::MultiBarSpec)
             name = "fiber_$i",
             waypoints = v,
             min_radius = fiber_min_radius,
+            diameter = spec.fiber_diameter,
         )
         push!( fibers, fiber )
     end

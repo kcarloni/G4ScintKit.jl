@@ -110,6 +110,7 @@ function Base.show(io::IO, ::MIME"text/plain", f::FiberEntry)
         println(io, "  bend_axis      = ", _fmt_tup(f.bend_axis))
     end
     println(io, "  material_file  = \"", f.material_file, "\"")
+    isnan(f.diameter) || println(io, "  diameter       = ", _fmt(f.diameter), " mm")
     if f.glued
         println(io, "  glued          = true")
         isempty(f.glue_file)    || println(io, "  glue_file      = \"", f.glue_file, "\"")
