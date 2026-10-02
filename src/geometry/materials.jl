@@ -53,6 +53,13 @@ const _FIBER_FILES = Dict(
     "bcf98-q2"      => "Saint-Gobain_BCF-98_quadratic_2mm.properties",
     "bcf98-q2-sc"   => "Saint-Gobain_BCF-98_quadratic_2mm_singleClad.properties",
     "eo534b"        => "EO-534B.properties",
+    # diameter-free files: the fibre size comes from the manifest (`diameter=`),
+    # falling back to the file's default (1 mm diameter)
+    "ys2-r"         => "Kuraray_YS-2_round.properties",
+    "bcf91axl-r-sc" => "Luxium_BCF-91AXL_round_singleClad.properties",
+    "bcf92xl-r-sc"  => "Luxium_BCF-92XL_round_singleClad.properties",
+    "bcf9929axl-r-sc" => "Luxium_BCF-9929AXL_round_singleClad.properties",
+    "ej180-r-sc"    => "Eljen_EJ-180_round_singleClad.properties",
 )
 
 const _CEMENT_FILES = Dict(
