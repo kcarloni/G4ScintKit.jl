@@ -715,7 +715,7 @@ end
     root   = default_goddess_root()
     fibdir = joinpath(root, "source", "MaterialProperties", "Fibre")
     y200   = joinpath(fibdir, "Kuraray_Y11-200_round_1mm.properties")
-    q1     = joinpath(fibdir, "Saint-Gobain_BCF-92_quadratic_1mm.properties")
+    q1     = joinpath(fibdir, "legacy", "Saint-Gobain_BCF-92_quadratic_1mm.properties")
 
     # The rescaled 0.7 mm file is gone: diameter is a geometry knob now.
     @test !haskey(G4ScintKit._FIBER_FILES, "y11-300-r07")
