@@ -4,7 +4,8 @@
 A rectangular EJ-200 block read out directly, with no fibre: `length` along z,
 `width` along x, `thickness` along y, wrapped in Tyvek, with one SiPM centred on
 an end face. `sipm_end = :short` puts it on the +z face (width × thickness);
-`:long` puts it on the +x face (length × thickness).
+`:long` puts it on the +x face (length × thickness); `:top` puts it on the
++y face (width × length), facing down through the thickness.
 
 Bundled with G4ScintKit as the simplest example of a SiPM reading a
 scintillator directly. Lengths are unitful.
@@ -17,7 +18,7 @@ Base.@kwdef struct BlockSpec <: DetectorSpec
     thickness::LengthQ = 1.0u"cm"      # along y
 
     # readout
-    sipm_end::Symbol          = :short # :short (+z face) or :long (+x face)
+    sipm_end::Symbol          = :short # :short (+z), :long (+x) or :top (+y face)
     sipm_edge::LengthQ        = 6.0u"mm"
     coupling_width::LengthQ   = 0.25u"mm"
 
@@ -28,11 +29,18 @@ Base.@kwdef struct BlockSpec <: DetectorSpec
 
     function BlockSpec(args...)
         spec = new(args...)
-        spec.sipm_end in (:short, :long) ||
-            error("BlockSpec: sipm_end must be :short or :long, got :$(spec.sipm_end)")
-        spec.sipm_edge <= spec.thickness ||
-            error("BlockSpec: sipm_edge ($(spec.sipm_edge)) is larger than the " *
-                  "block thickness ($(spec.thickness))")
+        spec.sipm_end in (:short, :long, :top) ||
+            error("BlockSpec: sipm_end must be :short, :long or :top, got :$(spec.sipm_end)")
+        # the SiPM must fit on the face it reads
+        if spec.sipm_end === :top
+            spec.sipm_edge <= min(spec.width, spec.length) ||
+                error("BlockSpec: sipm_edge ($(spec.sipm_edge)) is larger than the " *
+                      "top face ($(spec.width) × $(spec.length))")
+        else
+            spec.sipm_edge <= spec.thickness ||
+                error("BlockSpec: sipm_edge ($(spec.sipm_edge)) is larger than the " *
+                      "block thickness ($(spec.thickness))")
+        end
         return spec
     end
 end
@@ -55,6 +63,8 @@ function G4ScintKit.build_manifest(spec::BlockSpec)
     # coupling slab fills the gap. Positions are in the block's own frame.
     if spec.sipm_end === :short
         rel_pos, face_dir = (0.0, 0.0, g.length / 2 + g.coupling_width), (0, 0, -1)
+    elseif spec.sipm_end === :top
+        rel_pos, face_dir = (0.0, g.thickness / 2 + g.coupling_width, 0.0), (0, -1, 0)
     else
         rel_pos, face_dir = (g.width / 2 + g.coupling_width, 0.0, 0.0), (-1, 0, 0)
     end

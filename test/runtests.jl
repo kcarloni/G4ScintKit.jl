@@ -541,7 +541,8 @@ end
 
     @testset "variants build, are deterministic and pass check_geometry" begin
         for spec in (RingSpec(n_sipm=1), RingSpec(n_sipm=4, thickness=2u"cm"),
-                     BlockSpec(sipm_end=:long), BlockSpec(thickness=2u"cm"))
+                     BlockSpec(sipm_end=:long), BlockSpec(sipm_end=:top),
+                     BlockSpec(thickness=2u"cm"))
             m = build_manifest(spec)
             @test check_geometry(m) === m
             @test sprint(write_manifest, m) == sprint(write_manifest, build_manifest(spec))
@@ -556,11 +557,14 @@ end
         @test only(sipms(r1)).name == "sipm_0"
         long = only(sipms(build_manifest(BlockSpec(sipm_end=:long))))
         @test long.rel_pos == (50.25, 0.0, 0.0) && long.face_dir == (-1.0, 0.0, 0.0)
+        top = only(sipms(build_manifest(BlockSpec(sipm_end=:top))))
+        @test top.rel_pos == (0.0, 5.25, 0.0) && top.face_dir == (0.0, -1.0, 0.0)
     end
 
     @testset "bad inputs are rejected" begin
         @test_throws ErrorException RingSpec(n_sipm=3)
         @test_throws ErrorException BlockSpec(sipm_end=:foo)
+        @test_throws ErrorException BlockSpec(sipm_end=:top, width=5u"mm")
 
         b = ManifestBuilder(RingSpec())
         ring_kw = (rmin=10u"cm", rmax=20u"cm", thickness=1u"cm")
