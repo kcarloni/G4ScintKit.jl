@@ -111,8 +111,11 @@ end
     end
 
     # Build a tiny synthetic file mirroring the C++ schema for one run.
-    function _make_fixture(path::String; run_id::Int = 0, nevents::Int = 3)
+    function _make_fixture(path::String; run_id::Int = 0, nevents::Int = 3,
+                           format_version = OUTPUT_FORMAT_VERSION)   # nothing = version 1
         h5open(path, "w") do f
+            format_version === nothing ||
+                (HDF5.attrs(f)["format_version"] = Int32(format_version))
             gcpl = HDF5.GroupCreateProperties(; track_order = true)
             gid = HDF5.API.h5g_create(f, "g4run_$run_id",
                 HDF5.API.H5P_DEFAULT, gcpl.id, HDF5.API.H5P_DEFAULT)
@@ -264,6 +267,25 @@ end
         _make_fixture(path)
         @test available_groups(path) == [:input, :particle_hits]
         rm(path; force=true)
+    end
+
+    @testset "load: output format version" begin
+        # The C++ writer's version is the one load reads.
+        hdr = read(joinpath(@__DIR__, "..", "..", "g4scintkit", "include",
+                            "DataProcessing", "HDF5Writer.hh"), String)
+        @test parse(Int, match(r"kOutputFormatVersion\s*=\s*(\d+)", hdr).captures[1]) ==
+              OUTPUT_FORMAT_VERSION
+
+        outdir = mktempdir()
+        datadir = mkpath(joinpath(outdir, "Data"))
+        _make_fixture(joinpath(datadir, "a.h5"); format_version = nothing)     # version 1
+        @test length(load(outdir; groups=(:input,)).input) == 3
+        _make_fixture(joinpath(datadir, "b.h5"))                               # current
+        @test_throws ErrorException load(outdir)                              # mixed
+        newer = tempname() * ".h5"
+        _make_fixture(newer; format_version = OUTPUT_FORMAT_VERSION + 1)
+        @test_throws ErrorException load(newer)
+        rm(newer; force=true)
     end
 end
 
@@ -461,7 +483,7 @@ end
     for alias in config_aliases
         info = sipm_model_info(alias)
         @test info.factory === :config_file
-        @test info.trace_units === :photoelectron
+        @test G4ScintKit._v1_trace_units(alias) === :photoelectron
         @test startswith(info.properties_file, "sample/resources/")
         @test info.edge_length ≈ 6.0u"mm" rtol = 1e-3
         @test info.gain > 0 && info.terminal_capacitance > 0u"pF"
@@ -562,16 +584,6 @@ end
     @test_throws ErrorException one_sipm(edge_length=2.0, overvoltage=2.5u"V")   # no model
     @test_throws ErrorException one_sipm(model="onsemi-microfc-60035", overvoltage=-1.0u"V")
 
-    # load's trace-unit lookup: a SIPM line with only model_file= resolves to
-    # the registry alias for that file, or stays unknown.
-    mktempdir() do dir
-        mf = joinpath(dir, "geometry.manifest")
-        write(mf, "SIPM name=a model_file=sample/resources/sensl-microfc-60035-sm.properties\n" *
-                  "SIPM name=b model_file=sample/resources/not-registered.properties\n" *
-                  "SIPM name=c\n")
-        @test G4ScintKit._manifest_sipm_models(mf) ==
-              ["onsemi-microfc-60035", "sample/resources/not-registered.properties"]
-    end
 end
 
 @testset "browsing: list_materials, list_sipm_models, sipm_summary" begin
@@ -619,22 +631,24 @@ end
     S = G4ScintKit.StructArray
     manifest = "SIPM name=a model=onsemi-microfc-60035 model_file=sample/resources/sensl-microfc-60035-sm.properties overvoltage=2.5\n" *
                "SIPM name=b model_file=sample/resources/hamamatsu-s13360-6025pe.properties\n" *
+               "SIPM name=e model_file=sample/resources/not-registered.properties\n" *
                "SIPM name=c model=hamamatsu-s12573-100c\n" *
                "SIPM name=d edge_length=6\n"                       # GODDeSS: no g4sipm data
     mktempdir() do dir
         write(joinpath(dir, "geometry.manifest"), manifest)
         sipms = G4ScintKit._manifest_g4sipms(joinpath(dir, "geometry.manifest"))
-        @test [s.name for s in sipms] == ["a", "b", "c"]
-        @test [s.model for s in sipms] ==
-              ["onsemi-microfc-60035", "hamamatsu-s13360-6025pe", "hamamatsu-s12573-100c"]
+        @test [s.name for s in sipms] == ["a", "b", "e", "c"]
+        @test [s.model for s in sipms] ==                     # e: no registry alias for its file
+              ["onsemi-microfc-60035", "hamamatsu-s13360-6025pe",
+               "sample/resources/not-registered.properties", "hamamatsu-s12573-100c"]
         @test sipms[1].overvoltage == 2.5 && isnan(sipms[2].overvoltage)
 
         # Current output: rows named by the C++, trace already in photoelectrons.
         raw = S((event_id = Int32[0, 0, 0], sipm_name = ["a", "b", "c"],
                  trace = [[0.0, 1.0], [0.0, 2.0], [0.0, 3.0]]))
-        tr = G4ScintKit._annotate_sipm_trace(raw, dir)
+        tr = G4ScintKit._with_model_columns(G4ScintKit._columns(raw), sipms)
         @test propertynames(tr) == (:event_id, :sipm_name, :model, :overvoltage, :trace)
-        @test tr.model == [s.model for s in sipms]
+        @test tr.model == [sipms[1].model, sipms[2].model, sipms[4].model]
         @test isequal(tr.overvoltage, [2.5u"V", 5.0u"V", missing])   # b: the file's default
         @test sipm_current(tr[1]) == sipm_current([0.0, 1.0], "onsemi-microfc-60035"; overvoltage = 2.5u"V")
         @test length(sipm_current.(tr[1:2])) == 2
@@ -642,7 +656,7 @@ end
 
         # Older output with several SiPMs cannot be labeled.
         old = S((event_id = [0], voltages = [[2.0e6, 0.0] .* u"V"]))
-        out = @test_logs (:warn,) G4ScintKit._annotate_sipm_trace(old, dir)
+        out = @test_logs (:warn, r"predates") match_mode=:any G4ScintKit._v1_sipm_trace(old, sipms)
         @test propertynames(out) == (:event_id, :trace)
         @test_throws ErrorException sipm_current(out[1])
     end
@@ -652,7 +666,7 @@ end
     mktempdir() do dir
         write(joinpath(dir, "geometry.manifest"), "SIPM name=a model=onsemi-microfc-60035\n")
         old = S((event_id = [0], voltages = [[2.0e6, 0.0] .* u"V"]))
-        out = G4ScintKit._annotate_sipm_trace(old, dir)
+        out = G4ScintKit._v1_sipm_trace(old, G4ScintKit._manifest_g4sipms_beside(dir))
         @test propertynames(out) == (:event_id, :sipm_name, :model, :overvoltage, :trace)
         @test out.trace[1] == [2.0, 0.0] && out.sipm_name == ["a"]
         @test out.overvoltage == [5.0u"V"]

@@ -38,9 +38,6 @@ Geometry + dispatch info for one g4sipm SiPM model.
 - `properties_file`:: `String`  — `.properties` path relative to the g4sipm
                                   checkout, for `:config_file` models (empty
                                   for `:builtin`)
-- `trace_units`    :: `Symbol`  — `:volt` or `:photoelectron`: the trace's unit in
-                                  output older than the `sipm_trace` group
-                                  (current output is in photoelectrons)
 - `status`         :: `Symbol`  — how far to trust the model: `:reviewed`
                                   (checked in this fork, sources in the file
                                   header), `:upstream` (inherited from g4sipm,
@@ -64,13 +61,6 @@ Base.@kwdef struct SipmModelInfo
     factory::Symbol
     properties_file::String = ""
 
-    # Unit of this model's trace in older output (HDF5 group sipm_voltage_trace),
-    # which `load` needs to read it: `:volt` -- a real voltage; `:photoelectron`
-    # -- normalised to 1.0 per fired cell, with no voltage scale (see the note on
-    # the S12573 entries below). Current output is in photoelectrons for every
-    # model.
-    trace_units::Symbol = :volt
-
     # How far to trust the model, and whether the part is still sold. Same
     # meanings as in `list_materials`. The built-in models come from upstream
     # g4sipm, with noise and PDE hardcoded in C++ and independent of the bias.
@@ -89,19 +79,16 @@ Base.@kwdef struct SipmModelInfo
 end
 
 # Construct a `:builtin` entry, deriving edge_length from cell_pitch * sqrt(n_cells).
-_builtin(cell_pitch::LengthQ, n_cells::Integer; trace_units::Symbol = :volt,
-         available::Symbol = :unknown) =
+_builtin(cell_pitch::LengthQ, n_cells::Integer; available::Symbol = :unknown) =
     SipmModelInfo(
         cell_pitch  = cell_pitch,
         n_cells     = Int(n_cells),
         edge_length = cell_pitch * sqrt(n_cells),
         factory     = :builtin,
-        trace_units = trace_units,
         status      = :upstream,
         available   = available)
 
-# Construct a `:config_file` entry. These models all use a unit-amplitude trace
-# (`voltageTrace-amplitude: 1`), so even older output has them in photoelectrons.
+# Construct a `:config_file` entry.
 _config_file(cell_pitch::LengthQ, n_cells::Integer, properties_file::AbstractString;
              gain, gain_overvoltage, default_overvoltage, terminal_capacitance,
              available::Symbol = :unknown) =
@@ -111,7 +98,6 @@ _config_file(cell_pitch::LengthQ, n_cells::Integer, properties_file::AbstractStr
         edge_length     = cell_pitch * sqrt(n_cells),
         factory         = :config_file,
         properties_file = String(properties_file),
-        trace_units     = :photoelectron,
         gain            = Float64(gain),
         gain_overvoltage     = gain_overvoltage,
         default_overvoltage  = default_overvoltage,
@@ -148,17 +134,8 @@ const SIPM_MODELS = Dict{String, SipmModelInfo}(
     "hamamatsu-s10362-33-100c" => _builtin(0.1u"mm",    900; available = :no),  # 3×3 mm
     "hamamatsu-s10362-33-050c" => _builtin(0.05u"mm", 3600; available = :no),   # 3×3 mm
     "hamamatsu-s12651-050"     => _builtin(0.05u"mm",  400; available = :no),   # 1×1 mm
-    # These two are the only *built-in* models whose trace is not a voltage
-    # (the `.properties` models below share the convention): upstream g4sipm
-    # gives them their own nested VoltageTraceModel returning bare numbers
-    # (amplitude 1.0, v0 0.0, noise sigma 0.01) with no CLHEP::volt scaling,
-    # unlike every other model, which shares G4SipmGenericVoltageTraceModel
-    # (50 mV / 25 mV / 1 mV). Current output divides every trace by its model's
-    # amplitude, so this matters only for reading older output, where the
-    # writer's division by CLHEP::volt inflated it by 1e6 (see the SiPM-trace
-    # section of output/load.jl).
-    "hamamatsu-s12573-100c"    => _builtin(0.1u"mm",  3600; trace_units = :photoelectron, available = :no),   # 6×6 mm
-    "hamamatsu-s12573-100x"    => _builtin(0.1u"mm",  3600; trace_units = :photoelectron, available = :no),   # 6×6 mm
+    "hamamatsu-s12573-100c"    => _builtin(0.1u"mm",  3600; available = :no),   # 6×6 mm
+    "hamamatsu-s12573-100x"    => _builtin(0.1u"mm",  3600; available = :no),   # 6×6 mm
 
     # `.properties` models for the SiPMs TAMBO considered, plus IceScint's.
     # Each file documents where every number came from. Cell counts are the

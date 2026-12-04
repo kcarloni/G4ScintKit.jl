@@ -20,7 +20,8 @@ include("output/hdf5.jl")
 export h5display, h5read
 include("output/columns.jl")
 include("output/load.jl")
-export load, available_groups, ALL_GROUPS, SimulationOutput
+include("output/legacy.jl")     # output format version 1; see its header
+export load, available_groups, ALL_GROUPS, SimulationOutput, OUTPUT_FORMAT_VERSION
 
 # --- geometry: low-level manifest representation ---
 include("geometry/scint_shapes.jl")

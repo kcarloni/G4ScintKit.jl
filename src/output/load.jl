@@ -12,11 +12,15 @@
 #          ├── sipm_counts/
 #          ├── sipm_photons/        (only with --writesipmphotons)
 #          ├── sipm_digi_summary/
-#          └── sipm_trace/          (sipm_voltage_trace in older output)
+#          └── sipm_trace/
 #
 # A single call to `load` walks every .h5 file, every g4run_* group, and
 # concatenates rows. Unit suffixes on column names are stripped and the
 # corresponding `Unitful` units attached (see columns.jl).
+#
+# Each file records its layout in the root attribute `format_version` (absent =
+# version 1). This file reads the current version; legacy.jl reads older ones,
+# reached only through `version == 1` branches here.
 
 """Group names `load` returns, one per group the C++ HDF5 writer emits (see
 g4scintkit/src/DataProcessing/HDF5Writer.cc). Anything appearing here can be
@@ -25,10 +29,30 @@ const ALL_GROUPS = (:input, :particle_hits, :optical_photons,
                     :sipm_hits, :sipm_counts, :sipm_photons,
                     :sipm_digi_summary, :sipm_trace)
 
-# Names older output gave a group, which `load` reads under the current name.
-const _LEGACY_GROUP_NAMES = Dict(:sipm_trace => "sipm_voltage_trace")
-_load_group(k::AbstractString) =
-    something(findfirst(==(k), _LEGACY_GROUP_NAMES), Symbol(k))
+"""
+    OUTPUT_FORMAT_VERSION
+
+The newest output layout `load` reads, matching the `format_version` attribute
+the C++ writes on every HDF5 file (`HDF5Writer::kOutputFormatVersion`). `load`
+also reads version 1, output written before the attribute existed (2026-12).
+"""
+const OUTPUT_FORMAT_VERSION = 2
+
+# Layout version of one open file: its `format_version` attribute, or 1.
+_format_version(f::HDF5.File) =
+    haskey(HDF5.attrs(f), "format_version") ? Int(HDF5.attrs(f)["format_version"]) : 1
+
+# The one layout version shared by `files`.
+function _format_version(files::AbstractVector{<:AbstractString})
+    versions = unique(h5open(_format_version, file, "r") for file in files)
+    length(versions) == 1 ||
+        error("load: these files mix output format versions $(sort(versions)); load them separately")
+    v = only(versions)
+    v <= OUTPUT_FORMAT_VERSION ||
+        error("load: output format version $v is newer than this G4ScintKit.jl reads " *
+              "($OUTPUT_FORMAT_VERSION); update G4ScintKit.jl")
+    return v
+end
 
 """
     SimulationOutput
@@ -101,9 +125,8 @@ end
 # components to share a shape, so split the matrix into one vector per event.
 # Copies, not views: StructArrayTables treats a column of SubArrays (a struct
 # type) as a nested table and fails to return it. Only sipm_trace/trace
-# (sipm_voltage_trace/voltages_V in older output) is shaped this way today, but the check is
-# on the shape rather than the name, so a future waveform column needs no
-# change here.
+# is shaped this way today, but the check is on the shape rather than the name,
+# so a future waveform column needs no change here.
 function _split_matrix_columns(nt::NamedTuple)
     any(v -> v isa AbstractMatrix, values(nt)) || return nt
     vecs = Iterators.filter(v -> v isa AbstractVector, values(nt))
@@ -120,11 +143,9 @@ function _split_matrix_columns(nt::NamedTuple)
     end
 end
 
-# Build the cleaned StructArray for one group under one run, adding a
+# Build the cleaned StructArray for HDF5 group `skey` under one run, adding a
 # `run_id` column. Returns `nothing` if the group is absent in this run.
-function _read_one_run_group(run_g::HDF5.Group, gname::Symbol, run_id::Int)
-    skey = String(gname)
-    haskey(run_g, skey) || (skey = get(_LEGACY_GROUP_NAMES, gname, skey))
+function _read_one_run_group(run_g::HDF5.Group, skey::AbstractString, run_id::Int)
     haskey(run_g, skey) || return nothing
     raw = _group_to_namedtuple(run_g[skey])
     cleaned = _split_matrix_columns(_clean_columns(raw))
@@ -154,7 +175,14 @@ end
 # the HDF5, but RunSimulation.cc dumps the manifest it actually built from to
 # <Data>/geometry.manifest on every run, so its SIPM lines are the authority.
 
-# Path to the manifest the C++ dumped beside the data, or `nothing`.
+# The g4sipm SiPMs on the SIPM lines of the manifest the C++ dumped beside the
+# data (none if it is missing): name, model alias and overvoltage in volts (NaN
+# = the model's default). A line with only a `model_file=` maps to the registry
+# alias with that properties_file, or to the file path itself (an unknown alias)
+# when none matches. A SIPM line with neither is a GODDeSS photon detector,
+# which produces no g4sipm data.
+const _ManifestSipm = @NamedTuple{name::String, model::String, overvoltage::Float64}
+
 function _manifest_beside(path::AbstractString)
     dir = if isfile(path)
         dirname(path)
@@ -166,13 +194,6 @@ function _manifest_beside(path::AbstractString)
     mf = joinpath(dir, "geometry.manifest")
     return isfile(mf) ? mf : nothing
 end
-
-# The g4sipm SiPMs on the manifest's SIPM lines: name, model alias and
-# overvoltage in volts (NaN = the model's default). A line with only a
-# `model_file=` maps to the registry alias with that properties_file, or to the
-# file path itself (an unknown alias) when none matches. A SIPM line with
-# neither is a GODDeSS photon detector, which produces no g4sipm data.
-const _ManifestSipm = @NamedTuple{name::String, model::String, overvoltage::Float64}
 
 function _manifest_g4sipms(manifest::AbstractString)
     out = _ManifestSipm[]
@@ -193,7 +214,8 @@ function _manifest_g4sipms(manifest::AbstractString)
     return out
 end
 
-_manifest_sipm_models(manifest::AbstractString) = [s.model for s in _manifest_g4sipms(manifest)]
+_manifest_g4sipms_beside(path::AbstractString) =
+    (mf = _manifest_beside(path); mf === nothing ? _ManifestSipm[] : _manifest_g4sipms(mf))
 
 # The overvoltage a SiPM ran at: the manifest's, else its model's default bias;
 # `missing` for a built-in or unknown model, whose physics ignores the bias.
@@ -203,47 +225,9 @@ function _run_overvoltage(model::AbstractString, ov::Float64)
     return isnan(ov) ? info.default_overvoltage : ov * u"V"
 end
 
-# Older output (group sipm_voltage_trace) stored the trace as `voltages_V`:
-# real volts for most built-in models, but photoelectrons × 1e6 for the
-# .properties models and the S12573s (their per-photoelectron amplitude is a
-# bare 1, which the writer divided by CLHEP::volt). The model's `trace_units`
-# says which; when the SiPMs disagree or are unknown the unit is dropped rather
-# than guessed.
-const _PE_PER_STORED_UNIT = 1e-6
-
-function _legacy_trace(voltages, sipms)
-    infos = [get(SIPM_MODELS, s.model, nothing) for s in sipms]
-    units = isempty(infos) || any(isnothing, infos) ? :unknown :
-            (u = unique(i.trace_units for i in infos); length(u) == 1 ? only(u) : :mixed)
-    units === :volt && return voltages
-    bare = [ustrip.(u"V", t) for t in voltages]
-    units === :photoelectron && return [t .* _PE_PER_STORED_UNIT for t in bare]
-    @warn "load: could not determine the SiPM model for this output ($(units)), so " *
-          "the trace unit is unknown; returning `trace` as stored, without a unit."
-    return bare
-end
-
-# Give each sipm_trace row its `sipm_name`, `model` and `overvoltage` (after
-# event_id), reading older output too.
-function _annotate_sipm_trace(sa, path::AbstractString)
-    cols = NamedTuple(k => getproperty(sa, k) for k in propertynames(sa))
-    mf = _manifest_beside(path)
-    sipms = mf === nothing ? _ManifestSipm[] : _manifest_g4sipms(mf)
-    if haskey(cols, :voltages)
-        cols = NamedTuple(k === :voltages ? (:trace => _legacy_trace(cols.voltages, sipms)) :
-                          (k => cols[k]) for k in keys(cols))
-    end
-    if !haskey(cols, :sipm_name)
-        # Older output does not say which SiPM a row is; with one SiPM it can only be that one.
-        if length(sipms) != 1
-            @warn "load: this output predates per-SiPM trace rows and its run had " *
-                  "$(length(sipms)) g4sipm SiPMs, so sipm_trace rows carry no " *
-                  "sipm_name, model or overvoltage."
-            return StructArray(cols)
-        end
-        cols = merge((event_id = cols.event_id,
-                      sipm_name = fill(only(sipms).name, length(cols.event_id))), cols)
-    end
+# sipm_trace columns `cols` (with `sipm_name`) with each row's `model` and
+# `overvoltage` added after `sipm_name`.
+function _with_model_columns(cols::NamedTuple, sipms)
     byname = Dict(s.name => s for s in sipms)
     model = [haskey(byname, n) ? byname[n].model : missing for n in cols.sipm_name]
     overvoltage = [haskey(byname, n) ? _run_overvoltage(byname[n].model, byname[n].overvoltage) :
@@ -252,6 +236,8 @@ function _annotate_sipm_trace(sa, path::AbstractString)
              model = model, overvoltage = overvoltage)
     return StructArray(merge(front, cols))
 end
+
+_columns(sa) = NamedTuple(k => getproperty(sa, k) for k in propertynames(sa))
 
 """
     load(path; groups = ALL_GROUPS) -> SimulationOutput
@@ -281,9 +267,11 @@ is the model's default bias when the manifest sets none, and `missing` for a
 built-in model), so `sipm_current.(data.sipm_trace)` gives every row's current;
 see [`sipm_current`](@ref).
 
-Older output (HDF5 group `sipm_voltage_trace`) still loads. Its trace is in
-photoelectrons for `.properties` models but in volts for most built-in ones, and
-its rows are labeled with a SiPM only when the run had a single g4sipm SiPM.
+Output written before 2026-12 (format version 1, see
+[`OUTPUT_FORMAT_VERSION`](@ref)) still loads. Its trace is in photoelectrons for
+`.properties` models but in volts for most built-in ones, and its rows are
+labeled with a SiPM only when the run had a single g4sipm SiPM. The files under
+`path` must share one format version.
 
 `groups` selects which subgroups to read; defaults to all known names
 (see `ALL_GROUPS`). Groups that don't appear in any run are simply omitted
@@ -299,9 +287,10 @@ data.sipm_trace.trace                      # Vector{Vector{Float64}}, photoelect
 ```
 """
 function load(path::AbstractString; groups = ALL_GROUPS)
-    :sipm_voltage_trace in groups &&
-        error("load: the group :sipm_voltage_trace is now called :sipm_trace")
+    _check_v1_group_names(groups)
     files = _resolve_files(path)
+    version = _format_version(files)
+    hdf5_group(g) = version == 1 ? _v1_hdf5_group(g) : String(g)
 
     # accumulator: gname => Vector{StructArray}
     bins = Dict{Symbol, Vector{Any}}(g => [] for g in groups)
@@ -312,7 +301,7 @@ function load(path::AbstractString; groups = ALL_GROUPS)
                 run_id = _parse_run_id(run_name)
                 run_g  = f[run_name]
                 for g in groups
-                    sa = _read_one_run_group(run_g, g, run_id)
+                    sa = _read_one_run_group(run_g, hdf5_group(g), run_id)
                     sa === nothing || push!(bins[g], sa)
                 end
             end
@@ -325,7 +314,10 @@ function load(path::AbstractString; groups = ALL_GROUPS)
     for g in groups
         v = _vcat_sas(bins[g])
         v === nothing && continue
-        g === :sipm_trace && (v = _annotate_sipm_trace(v, path))
+        if g === :sipm_trace
+            sipms = _manifest_g4sipms_beside(path)
+            v = version == 1 ? _v1_sipm_trace(v, sipms) : _with_model_columns(_columns(v), sipms)
+        end
         push!(pairs, g => v)
     end
     SimulationOutput(NamedTuple{Tuple(first.(pairs))}(Tuple(last.(pairs))))
@@ -343,9 +335,10 @@ function available_groups(path::AbstractString)
     found = Set{Symbol}()
     for file in files
         h5open(file, "r") do f
+            version = _format_version(f)
             for run_name in _run_groups(f)
                 for k in keys(f[run_name])
-                    push!(found, _load_group(k))
+                    push!(found, version == 1 ? _v1_load_group(k) : Symbol(k))
                 end
             end
         end
