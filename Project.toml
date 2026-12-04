@@ -1,5 +1,6 @@
 name = "G4ScintKit"
 uuid = "3c1ced9a-78ec-4d11-bfdd-b5ea336cfd88"
+version = "0.2.0"
 
 [deps]
 AstroParticleUnits = "7ef70e66-125c-4f32-8552-6b4d78ac8c93"

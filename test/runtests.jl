@@ -269,6 +269,11 @@ end
         rm(path; force=true)
     end
 
+    @testset "package version matches the repository's VERSION" begin
+        @test VersionNumber(strip(read(joinpath(@__DIR__, "..", "..", "VERSION"), String))) ==
+              pkgversion(G4ScintKit)
+    end
+
     @testset "load: output format version" begin
         # The C++ writer's version is the one load reads.
         hdr = read(joinpath(@__DIR__, "..", "..", "g4scintkit", "include",
