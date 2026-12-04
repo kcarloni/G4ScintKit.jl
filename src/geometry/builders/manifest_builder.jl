@@ -527,17 +527,18 @@ function add_sipm!(b::ManifestBuilder; name, fiber, face_dir,
     return entry
 end
 
-# Validate an add_sipm! overvoltage and return it as Float64 volts (NaN = unset).
-function _sipm_overvoltage_V(name, model, overvoltage)
+# Validate a SiPM overvoltage and return it as Float64 volts (NaN = unset).
+# `caller` prefixes the error messages.
+function _sipm_overvoltage_V(name, model, overvoltage; caller = "add_sipm!")
     overvoltage === nothing && return NaN
-    isempty(model) && error("add_sipm!: SiPM '$name' sets an overvoltage but no " *
+    isempty(model) && error("$caller: SiPM '$name' sets an overvoltage but no " *
         "g4sipm `model`; the GODDESS photodetector has no bias")
     sipm_model_info(model).factory === :config_file ||
-        error("add_sipm!: SiPM '$name' sets an overvoltage, but the built-in model " *
+        error("$caller: SiPM '$name' sets an overvoltage, but the built-in model " *
               "'$model' does not depend on it; use a .properties model")
     v = overvoltage isa Quantity ? ustrip(u"V", overvoltage) : Float64(overvoltage)
     (isfinite(v) && v > 0) ||
-        error("add_sipm!: SiPM '$name' overvoltage must be a positive voltage (got $overvoltage)")
+        error("$caller: SiPM '$name' overvoltage must be a positive voltage (got $overvoltage)")
     return v
 end
 

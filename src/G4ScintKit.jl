@@ -46,7 +46,8 @@ export extent, face_center, center_pos
 
 # --- geometry: material-file resolution ---
 include("geometry/materials.jl")
-export ResolvedMaterials, fiber_cross_section, default_goddess_root
+export ResolvedMaterials, fiber_cross_section, default_goddess_root, list_materials
+export MATERIALS_AVAILABILITY_CHECKED
 
 # --- geometry: high-level DetectorSpec interface (abstract base + build_manifest) ---
 include("geometry/specs/detector_spec.jl")
@@ -56,6 +57,7 @@ export DetectorSpec, LengthQ, EnergyQ, TimeQ, VoltageQ, build_manifest, strip_un
 include("geometry/sipms.jl")
 export SipmModelInfo, SIPM_MODELS, sipm_model_info, sipm_edge_length
 export default_g4sipm_root, sipm_properties_path, sipm_charge_per_pe, sipm_current
+export list_sipm_models, sipm_summary, SipmSummary, SIPM_AVAILABILITY_CHECKED
 
 # --- particle-list CSV writer (mirrors C++ ParticleListSource) ---
 # Included before g4run.jl so run_simulation can dispatch on a Vector of entries.

@@ -65,6 +65,27 @@ function _format_g4cli(t::Tuple)
     end
 end
 
+# `manifest` with every g4sipm SiPM (a SIPM line with a `model`) operated at
+# `overvoltage`. GODDESS photodetectors have no bias and are left alone. A SiPM
+# that already sets a different overvoltage is an error rather than silently
+# overridden.
+function _with_overvoltage(manifest::GeometryManifest, overvoltage)
+    any(p -> p isa SipmEntry && !isempty(p.model), manifest.placements) ||
+        error("run_simulation: overvoltage is set, but the manifest has no g4sipm SiPM")
+    placements = map(manifest.placements) do p
+        (p isa SipmEntry && !isempty(p.model)) || return p
+        v = _sipm_overvoltage_V(p.name, p.model, overvoltage; caller = "run_simulation")
+        isnan(p.overvoltage) || p.overvoltage == v ||
+            error("run_simulation: SiPM '$(p.name)' already sets overvoltage " *
+                  "$(p.overvoltage) V, which differs from overvoltage = $overvoltage")
+        SipmEntry(; (k => getfield(p, k) for k in fieldnames(SipmEntry))..., overvoltage = v)
+    end
+    return GeometryManifest(manifest.setup_label, placements, manifest.casing)
+end
+_with_overvoltage(::AbstractString, _) =
+    error("run_simulation: overvoltage needs a GeometryManifest or a DetectorSpec, " *
+          "not a manifest file; set overvoltage= on the file's SIPM lines instead")
+
 # Append `--key=value` pairs for each keyword argument. We use `=` rather
 # than a separate token so values may contain spaces (e.g. "3 GeV") without
 # extra quoting through bash positional parameters.
@@ -76,7 +97,7 @@ function _append_kwargs!(args::Vector{String}, kwargs)
 end
 
 """
-    run_simulation(manifest; outdir, projectdir=_default_projectdir(), kwargs...) -> outdir
+    run_simulation(manifest; outdir, overvoltage=nothing, projectdir=_default_projectdir(), kwargs...) -> outdir
     run_simulation(spec::DetectorSpec; outdir, kwargs...) -> outdir
 
 Run a batch g4scint simulation, writing results into `outdir`.
@@ -86,6 +107,13 @@ Run a batch g4scint simulation, writing results into `outdir`.
 path to an existing manifest file. The `DetectorSpec` form first calls
 [`build_manifest`](@ref).
 
+`overvoltage` (a voltage, or a number in volts) operates every g4sipm SiPM at
+that overvoltage; `nothing` keeps each SiPM's own setting (its manifest
+`overvoltage=`, or else its model's default bias). It needs a `GeometryManifest`
+or a spec, `.properties` SiPM models, and no SiPM that already sets a different
+overvoltage. The value is written into the manifest, which the C++ copies
+beside the data, so [`load`](@ref) reads it back.
+
 `projectdir` defaults to the G4ScintKit repository root (the parent of the
 G4ScintKit.jl package), so callers normally need not set it. Remaining
 keyword arguments are forwarded to `run.sh` as `--key=value` pairs
@@ -93,9 +121,11 @@ keyword arguments are forwarded to `run.sh` as `--key=value` pairs
 """
 function run_simulation(manifest::Union{GeometryManifest,AbstractString};
                           outdir::String,
+                          overvoltage = nothing,
                           projectdir::String = _default_projectdir(),
                           kwargs...)
 
+    overvoltage === nothing || (manifest = _with_overvoltage(manifest, overvoltage))
     mkpath(outdir)
     manifest_file = _resolve_manifest(manifest,
                                       joinpath(outdir, "geometry.manifest"))

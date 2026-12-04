@@ -38,7 +38,19 @@ Geometry + dispatch info for one g4sipm SiPM model.
 - `properties_file`:: `String`  — `.properties` path relative to the g4sipm
                                   checkout, for `:config_file` models (empty
                                   for `:builtin`)
-- `trace_units`    :: `Symbol`  — `:volt` or `:photoelectron` (see below)
+- `trace_units`    :: `Symbol`  — `:volt` or `:photoelectron`: the trace's unit in
+                                  output older than the `sipm_trace` group
+                                  (current output is in photoelectrons)
+- `status`         :: `Symbol`  — how far to trust the model: `:reviewed`
+                                  (checked in this fork, sources in the file
+                                  header), `:upstream` (inherited from g4sipm,
+                                  not reviewed) or `:superseded` (kept for old
+                                  manifests; use `superseded_by`), as in
+                                  `list_materials`
+- `superseded_by`  :: `String`  — the alias to use instead, for `:superseded`
+- `available`      :: `Symbol`  — whether the part can still be bought, as of
+                                  `SIPM_AVAILABILITY_CHECKED`: `:yes`, `:no`,
+                                  `:unknown` or `:generic` (not a product)
 - `gain` (datasheet, quoted at `gain_overvoltage`), `default_overvoltage` (the
   `.properties` file's own operating point, used when a manifest sets no
   `overvoltage=`) and `terminal_capacitance` — for converting a photoelectron
@@ -52,10 +64,19 @@ Base.@kwdef struct SipmModelInfo
     factory::Symbol
     properties_file::String = ""
 
-    # Unit convention of this model's voltage trace. `:volt` -- the trace is a
-    # real voltage. `:photoelectron` -- it is normalised to 1.0 per fired cell
-    # and carries no voltage scale; see the note on the S12573 entries below.
+    # Unit of this model's trace in older output (HDF5 group sipm_voltage_trace),
+    # which `load` needs to read it: `:volt` -- a real voltage; `:photoelectron`
+    # -- normalised to 1.0 per fired cell, with no voltage scale (see the note on
+    # the S12573 entries below). Current output is in photoelectrons for every
+    # model.
     trace_units::Symbol = :volt
+
+    # How far to trust the model, and whether the part is still sold. Same
+    # meanings as in `list_materials`. The built-in models come from upstream
+    # g4sipm, with noise and PDE hardcoded in C++ and independent of the bias.
+    status::Symbol = :upstream
+    superseded_by::String = ""
+    available::Symbol = :unknown
 
     # Datasheet gain at `gain_overvoltage`, the file's default operating
     # overvoltage, and the terminal capacitance. Metadata only: g4sipm itself
@@ -68,18 +89,22 @@ Base.@kwdef struct SipmModelInfo
 end
 
 # Construct a `:builtin` entry, deriving edge_length from cell_pitch * sqrt(n_cells).
-_builtin(cell_pitch::LengthQ, n_cells::Integer; trace_units::Symbol = :volt) =
+_builtin(cell_pitch::LengthQ, n_cells::Integer; trace_units::Symbol = :volt,
+         available::Symbol = :unknown) =
     SipmModelInfo(
         cell_pitch  = cell_pitch,
         n_cells     = Int(n_cells),
         edge_length = cell_pitch * sqrt(n_cells),
         factory     = :builtin,
-        trace_units = trace_units)
+        trace_units = trace_units,
+        status      = :upstream,
+        available   = available)
 
 # Construct a `:config_file` entry. These models all use a unit-amplitude trace
-# (`voltageTrace-amplitude: 1`), so their traces are in photoelectrons.
+# (`voltageTrace-amplitude: 1`), so even older output has them in photoelectrons.
 _config_file(cell_pitch::LengthQ, n_cells::Integer, properties_file::AbstractString;
-             gain, gain_overvoltage, default_overvoltage, terminal_capacitance) =
+             gain, gain_overvoltage, default_overvoltage, terminal_capacitance,
+             available::Symbol = :unknown) =
     SipmModelInfo(
         cell_pitch      = cell_pitch,
         n_cells         = Int(n_cells),
@@ -90,7 +115,19 @@ _config_file(cell_pitch::LengthQ, n_cells::Integer, properties_file::AbstractStr
         gain            = Float64(gain),
         gain_overvoltage     = gain_overvoltage,
         default_overvoltage  = default_overvoltage,
-        terminal_capacitance = terminal_capacitance)
+        terminal_capacitance = terminal_capacitance,
+        status               = :reviewed,
+        available            = available)
+
+# Availability (manufacturer pages, checked 2026-12-03): the S13360-6025PE/-6075PE and
+# S14160-6050HS have live Hamamatsu product pages; onsemi lists MICROFC-60035-SMT as
+# Active (its 1H2026 discontinuation notice covers only the 10010 and 10035 parts).
+# The S10362, S12651 and S12573 parts are absent from Hamamatsu's current MPPC lineup,
+# so they are marked :no (a Hamamatsu note calls S10362 the "previous product" to S12571;
+# a distributor archive lists S12573 as replaced by S13361; no discontinuation notice
+# could be read).
+"Date the `available` field of the SiPM registry was last checked."
+const SIPM_AVAILABILITY_CHECKED = "2026-12-03"
 
 """
     SIPM_MODELS :: Dict{String, SipmModelInfo}
@@ -103,26 +140,25 @@ so unknown aliases produce a clear error.
 const SIPM_MODELS = Dict{String, SipmModelInfo}(
     # g4sipm generic default — implemented as G4SipmGenericSipmModel
     # (g4sipm/g4sipm/src/model/impl/G4SipmGenericSipmModel.cc).
-    "generic"                  => _builtin(0.1u"mm",   100),
+    "generic"                  => _builtin(0.1u"mm",   100; available = :generic),
 
     # Hardcoded Hamamatsu factory classes in g4sipm. Cell pitch and count are
     # baked into their respective .cc files; see header of this file.
-    "hamamatsu-s10362-11-100c" => _builtin(0.1u"mm",    100),  # 1×1 mm
-    "hamamatsu-s10362-33-100c" => _builtin(0.1u"mm",    900),  # 3×3 mm
-    "hamamatsu-s10362-33-050c" => _builtin(0.05u"mm", 3600),   # 3×3 mm
-    "hamamatsu-s12651-050"     => _builtin(0.05u"mm",  400),   # 1×1 mm
-    # These two are the only *built-in* models whose voltage trace is NOT a
-    # voltage (the `.properties` models below share the convention):
-    # upstream g4sipm gives them their own nested VoltageTraceModel returning
-    # bare numbers (amplitude 1.0, v0 0.0, noise sigma 0.01) with no CLHEP::volt
-    # scaling, unlike every other model, which shares
-    # G4SipmGenericVoltageTraceModel (50 mV / 25 mV / 1 mV). The C++ writer
-    # divides the trace by CLHEP::volt as it does every other quantity, which
-    # for these two inflates a per-photoelectron amplitude by 1e6. `load` undoes
-    # that -- see the voltage-trace section of output/load.jl. Everything else
-    # about these models (hits, digi summary, PDE, cell count) is correct.
-    "hamamatsu-s12573-100c"    => _builtin(0.1u"mm",  3600; trace_units = :photoelectron),   # 6×6 mm
-    "hamamatsu-s12573-100x"    => _builtin(0.1u"mm",  3600; trace_units = :photoelectron),   # 6×6 mm
+    "hamamatsu-s10362-11-100c" => _builtin(0.1u"mm",    100; available = :no),  # 1×1 mm
+    "hamamatsu-s10362-33-100c" => _builtin(0.1u"mm",    900; available = :no),  # 3×3 mm
+    "hamamatsu-s10362-33-050c" => _builtin(0.05u"mm", 3600; available = :no),   # 3×3 mm
+    "hamamatsu-s12651-050"     => _builtin(0.05u"mm",  400; available = :no),   # 1×1 mm
+    # These two are the only *built-in* models whose trace is not a voltage
+    # (the `.properties` models below share the convention): upstream g4sipm
+    # gives them their own nested VoltageTraceModel returning bare numbers
+    # (amplitude 1.0, v0 0.0, noise sigma 0.01) with no CLHEP::volt scaling,
+    # unlike every other model, which shares G4SipmGenericVoltageTraceModel
+    # (50 mV / 25 mV / 1 mV). Current output divides every trace by its model's
+    # amplitude, so this matters only for reading older output, where the
+    # writer's division by CLHEP::volt inflated it by 1e6 (see the SiPM-trace
+    # section of output/load.jl).
+    "hamamatsu-s12573-100c"    => _builtin(0.1u"mm",  3600; trace_units = :photoelectron, available = :no),   # 6×6 mm
+    "hamamatsu-s12573-100x"    => _builtin(0.1u"mm",  3600; trace_units = :photoelectron, available = :no),   # 6×6 mm
 
     # `.properties` models for the SiPMs TAMBO considered, plus IceScint's.
     # Each file documents where every number came from. Cell counts are the
@@ -135,19 +171,23 @@ const SIPM_MODELS = Dict{String, SipmModelInfo}(
     "onsemi-microfc-60035"     => _config_file(0.04347826087u"mm", 19044,
         "sample/resources/sensl-microfc-60035-sm.properties";
         gain = 3.0e6, gain_overvoltage = 2.5u"V", default_overvoltage = 5.0u"V",
-        terminal_capacitance = 3400.0u"pF"),
+        terminal_capacitance = 3400.0u"pF",
+        available = :yes),
     "hamamatsu-s13360-6025pe"  => _config_file(0.025u"mm", 57600,
         "sample/resources/hamamatsu-s13360-6025pe.properties";
         gain = 7.0e5, gain_overvoltage = 5.0u"V", default_overvoltage = 5.0u"V",
-        terminal_capacitance = 1280.0u"pF"),
+        terminal_capacitance = 1280.0u"pF",
+        available = :yes),
     "hamamatsu-s13360-6075pe"  => _config_file(0.075u"mm", 6400,
         "sample/resources/hamamatsu-s13360-6075pe.properties";
         gain = 4.0e6, gain_overvoltage = 3.0u"V", default_overvoltage = 3.0u"V",
-        terminal_capacitance = 1280.0u"pF"),
+        terminal_capacitance = 1280.0u"pF",
+        available = :yes),
     "hamamatsu-s14160-6050hs"  => _config_file(0.05u"mm", 14400,
         "sample/resources/hamamatsu-s14160-6050hs.properties";
         gain = 2.5e6, gain_overvoltage = 2.7u"V", default_overvoltage = 2.7u"V",
-        terminal_capacitance = 2000.0u"pF"),
+        terminal_capacitance = 2000.0u"pF",
+        available = :yes),
 )
 
 """
@@ -248,13 +288,15 @@ end
 
 """
     sipm_current(trace, alias; overvoltage = nothing) -> current trace
+    sipm_current(row) -> current trace
 
-Convert a photoelectron trace (as `load` returns it for `:photoelectron`
-models: each fired cell adds the template (1 − e^(−t/τr))·e^(−t/τf) with unit
-amplitude, whose peak is somewhat below 1 when τr is not ≪ τf) to the current
-the SiPM itself delivers, in µA. Each photoelectron's pulse is scaled to carry
+Convert a photoelectron trace (as `load` returns it in `sipm_trace`: each fired
+cell adds the template (1 − e^(−t/τr))·e^(−t/τf) with unit amplitude, whose peak
+is somewhat below 1 when τr is not ≪ τf) to the current the SiPM itself
+delivers, in µA. Each photoelectron's pulse is scaled to carry
 [`sipm_charge_per_pe`](@ref) at `overvoltage`; as there, pass the run's
-overvoltage.
+overvoltage. Given a row of `load(...).sipm_trace`, it uses the row's `model`
+and `overvoltage`, so `sipm_current.(data.sipm_trace)` converts every row.
 
 This is the SiPM's *intrinsic* current: the microcell recharge is in the pulse
 shape, but the low-pass formed by the terminal capacitance and whatever load
@@ -263,10 +305,178 @@ reads the SiPM out is not. Model that downstream (e.g. in SPICE, with
 """
 function sipm_current(trace::AbstractVector, alias::AbstractString; overvoltage = nothing)
     info = sipm_model_info(alias)
-    info.trace_units === :photoelectron ||
-        error("sipm_current: '$alias' reports its trace in $(info.trace_units), not photoelectrons")
     info.factory === :config_file ||
         error("sipm_current: no pulse shape on record for built-in model '$alias'")
     scale = sipm_charge_per_pe(alias; overvoltage) / _sipm_pulse_area(alias)
     return uconvert.(u"μA", trace .* scale)
+end
+
+function sipm_current(row::NamedTuple)
+    (haskey(row, :model) && haskey(row, :trace)) ||
+        error("sipm_current: this row has no `model` (output from before SiPM rows were " *
+              "named, with several SiPMs); use sipm_current(trace, alias; overvoltage)")
+    ismissing(row.model) &&
+        error("sipm_current: SiPM '$(row.sipm_name)' is not on the run's manifest")
+    return sipm_current(row.trace, row.model; overvoltage = row.overvoltage)
+end
+
+
+# ---------------------------------------------------------------------------
+#  Browsing the registry: list the models, summarize a `.properties` model
+# ---------------------------------------------------------------------------
+
+"""
+    list_sipm_models() -> StructArray
+
+One row per alias in [`SIPM_MODELS`](@ref): `alias`, `status` (`:reviewed`,
+`:upstream` or `:superseded`, as in [`list_materials`](@ref)), `available`
+(still sold, as of `SIPM_AVAILABILITY_CHECKED`), `factory` (`:config_file` for a `.properties` model, `:builtin` for one
+hardcoded in g4sipm's C++), `edge_length`, `cell_pitch`, `n_cells`,
+`default_overvoltage` (`missing` for built-in models, whose physics ignores
+the bias) and `properties_file`. Reviewed models come first. `filter` the result
+to narrow it; it stays a table. For what a `.properties` model does at a
+given overvoltage, see [`sipm_summary`](@ref).
+"""
+_missing_if_nan(x) = isnan(x) ? missing : x
+
+function list_sipm_models()
+    rank = Dict(:reviewed => 1, :upstream => 2, :superseded => 3)
+    aliases = sort(collect(keys(SIPM_MODELS)); by = a -> (get(rank, SIPM_MODELS[a].status, 4), a))
+    return StructArray([(alias = a,
+                         status = SIPM_MODELS[a].status,
+                         available = SIPM_MODELS[a].available,
+                         factory = SIPM_MODELS[a].factory,
+                         edge_length = SIPM_MODELS[a].edge_length,
+                         cell_pitch = uconvert(u"μm", SIPM_MODELS[a].cell_pitch),
+                         n_cells = SIPM_MODELS[a].n_cells,
+                         default_overvoltage = _missing_if_nan(SIPM_MODELS[a].default_overvoltage),
+                         properties_file = SIPM_MODELS[a].properties_file)
+                        for a in aliases])
+end
+
+# Numeric rows of a g4sipm `tabular` block (`key: tabular`), and the column
+# names from its header line ("overVoltage / V" -> "overVoltage").
+function _read_tabular(path::AbstractString, key::AbstractString)
+    rows = Vector{Vector{Float64}}()
+    names = String[]
+    intable = false
+    for line in eachline(path)
+        if startswith(line, key * ":")
+            intable = true
+            continue
+        end
+        intable || continue
+        fields = split(strip(split(line, '#')[1]))
+        if isempty(fields)
+            isempty(rows) ? continue : break
+        end
+        if tryparse(Float64, fields[1]) === nothing                # column header
+            names = [String(strip(split(c, '/')[1])) for c in split(strip(line), '\t') if !isempty(strip(c))]
+            continue
+        end
+        push!(rows, parse.(Float64, fields))
+    end
+    isempty(rows) && error("no '$key' table in $path")
+    return rows, names
+end
+
+# The two tabulated rows G4SiPM interpolates between at overvoltage `v`, and the
+# linear weight of the second: the two nearest overvoltages, extrapolating
+# linearly beyond the ends (G4SipmConfigFileModel::interpolate).
+function _bracket(ovs::AbstractVector, v)
+    length(ovs) == 1 && return 1, 1, 0.0
+    order = sortperm(abs.(ovs .- v))
+    i, j = minmax(order[1], order[2])
+    return i, j, (v - ovs[i]) / (ovs[j] - ovs[i])
+end
+
+"""
+    SipmSummary
+
+What a `.properties` SiPM model does at one overvoltage, as returned by
+[`sipm_summary`](@ref). Fields: `alias`, `name` (the file's), `overvoltage`,
+`temperature`, `tabulated_overvoltages`, `dark_rate`, `crosstalk`,
+`afterpulse_short`, `afterpulse_long`, `recovery_time` (the intrinsic cell
+recharge, which is also the pulse fall time), `pde_450nm`, `pde` (a curve:
+`wavelength` and `efficiency` vectors), `gain` and `charge_per_pe` (from the
+registry's datasheet gain, see [`sipm_charge_per_pe`](@ref)),
+`terminal_capacitance`, and `properties_file` (absolute path; its header says
+where each number comes from).
+"""
+struct SipmSummary
+    alias::String
+    name::String
+    overvoltage::VoltageQ
+    temperature::typeof(1.0u"°C")
+    tabulated_overvoltages::Vector{VoltageQ}
+    dark_rate::typeof(1.0u"MHz")
+    crosstalk::typeof(1.0u"percent")
+    afterpulse_short::typeof(1.0u"percent")
+    afterpulse_long::typeof(1.0u"percent")
+    recovery_time::typeof(1.0u"ns")
+    pde_450nm::typeof(1.0u"percent")
+    pde::@NamedTuple{wavelength::Vector{typeof(1.0u"nm")}, efficiency::Vector{typeof(1.0u"percent")}}
+    gain::Float64
+    charge_per_pe::typeof(1.0u"pC")
+    terminal_capacitance::typeof(1.0u"pF")
+    properties_file::String
+end
+
+"""
+    sipm_summary(alias; overvoltage = nothing) -> SipmSummary
+
+What the `.properties` model `alias` does at `overvoltage` (a voltage, or a
+number in volts; default: the model's `default_overvoltage`), read from its file
+at the file's own temperature. Like G4SiPM, it interpolates linearly between the
+two nearest tabulated overvoltages and extrapolates linearly beyond them; the
+REPL display says when a value is extrapolated. See [`SipmSummary`](@ref) for
+the fields.
+"""
+function sipm_summary(alias::AbstractString; overvoltage = nothing,
+                      g4sipm_root = default_g4sipm_root())
+    info = sipm_model_info(alias)
+    path = sipm_properties_path(alias; g4sipm_root)
+    v = overvoltage === nothing ? info.default_overvoltage :
+        overvoltage isa Quantity ? uconvert(u"V", overvoltage) : Float64(overvoltage) * u"V"
+    num(key) = parse(Float64, strip(split(_read_property(path, key), '*')[1]))
+    T = num("temperature")
+
+    # operatingParameters rows at the file's temperature, columns looked up by
+    # header name as g4sipm does.
+    rows, names = _read_tabular(path, "operatingParameters")
+    function c(name)
+        k = findfirst(==(name), names)
+        k === nothing && error("sipm_summary: no '$name' column in $path")
+        return k
+    end
+    ops = sort(filter(r -> r[c("temperature")] == T, rows), by = r -> r[c("overVoltage")])
+    isempty(ops) && error("sipm_summary: no operating rows at the file's temperature in $path")
+    ovs = [r[c("overVoltage")] for r in ops]
+    i, j, w = _bracket(ovs, ustrip(u"V", v))
+    col(name) = (1 - w) * ops[i][c(name)] + w * ops[j][c(name)]
+
+    # PDE: each row's entry has its own curve; interpolate the two the same way.
+    pde_rows, _ = _read_tabular(path, "photonDetectionEfficiency")
+    curve(e) = let rs = sort(filter(r -> Int(r[1]) == e, pde_rows), by = r -> r[2])
+        ([r[2] for r in rs], [r[3] for r in rs])
+    end
+    λi, ϵi = curve(Int(ops[i][c("entry")]))
+    λj, ϵj = curve(Int(ops[j][c("entry")]))
+    λ = sort(unique(vcat(λi, λj)))
+    at(xs, ys, x) = x <= xs[1] ? ys[1] : x >= xs[end] ? ys[end] :
+        (k = searchsortedlast(xs, x); ys[k] + (ys[k+1] - ys[k]) * (x - xs[k]) / (xs[k+1] - xs[k]))
+    ϵ = [(1 - w) * at(λi, ϵi, x) + w * at(λj, ϵj, x) for x in λ]
+
+    return SipmSummary(String(alias), String(_read_property(path, "name")), v,
+                       T * u"°C", ovs .* u"V",
+                       uconvert(u"MHz", col("thermalNoiseRate") * u"Hz"),
+                       col("crossTalkProbability") * u"percent",
+                       col("afterPulseProbShort") * u"percent",
+                       col("afterPulseProbLong") * u"percent",
+                       col("recoveryTime") * u"ns",
+                       at(λ, ϵ, 450.0) * u"percent",
+                       (wavelength = λ .* u"nm", efficiency = ϵ .* u"percent"),
+                       info.gain * ustrip(u"V", v) / ustrip(u"V", info.gain_overvoltage),
+                       sipm_charge_per_pe(alias; overvoltage = v),
+                       info.terminal_capacitance, path)
 end

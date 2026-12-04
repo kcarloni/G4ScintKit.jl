@@ -176,9 +176,10 @@ end
     @testset "load: missing groups are omitted from the output" begin
         path = tempname() * ".h5"
         _make_fixture(path)
-        data = load(path; groups=(:input, :sipm_voltage_trace))
+        data = load(path; groups=(:input, :sipm_trace))
         @test length(data.input) == 3
-        @test !haskey(data, :sipm_voltage_trace)
+        @test !haskey(data, :sipm_trace)
+        @test_throws ErrorException load(path; groups=(:sipm_voltage_trace,))
         @test propertynames(data) == (:input,)
         rm(path; force=true)
     end
@@ -571,6 +572,121 @@ end
         @test G4ScintKit._manifest_sipm_models(mf) ==
               ["onsemi-microfc-60035", "sample/resources/not-registered.properties"]
     end
+end
+
+@testset "browsing: list_materials, list_sipm_models, sipm_summary" begin
+    mats = list_materials()
+    @test Set(mats.kind) == Set([:scint, :wrap, :wls, :cement])
+    root = G4ScintKit.default_goddess_root()
+    @test all(isfile(joinpath(root, "source", "MaterialProperties", f)) for f in mats.file)
+    @test all(!isempty, mats.description)
+    @test all(in((:reviewed, :upstream, :superseded)), mats.status)   # every file has an entry
+    sup = filter(m -> m.status === :superseded, mats)
+    @test all(startswith.(sup.file, "Fibre/legacy/")) && all(in(mats.key), sup.superseded_by)
+    @test all(isempty, filter(m -> m.status !== :superseded, mats).superseded_by)
+    @test all(==(:wls), list_materials(:wls).kind)
+    @test_throws ErrorException list_materials(:fibre)
+
+    models = list_sipm_models()
+    @test length(models) == length(SIPM_MODELS)
+    @test models.status[1] === :reviewed                 # reviewed models first
+    @test all((models.status .=== :upstream) .== (models.factory .=== :builtin))
+
+    # At a tabulated overvoltage the summary is that row; between rows, linear.
+    s3 = sipm_summary("hamamatsu-s13360-6025pe"; overvoltage = 3.0u"V")
+    s4 = sipm_summary("hamamatsu-s13360-6025pe"; overvoltage = 4)
+    s35 = sipm_summary("hamamatsu-s13360-6025pe"; overvoltage = 3.5u"V")
+    @test s3.crosstalk ≈ 0.28u"percent"
+    @test s35.crosstalk ≈ (s3.crosstalk + s4.crosstalk) / 2
+    @test s35.pde_450nm ≈ (s3.pde_450nm + s4.pde_450nm) / 2
+    @test s35.dark_rate ≈ (s3.dark_rate + s4.dark_rate) / 2
+    @test s3.recovery_time == 13.0u"ns"
+    d = sipm_summary("onsemi-microfc-60035")
+    @test d.overvoltage == 5.0u"V" && d.temperature == 20.0u"°C"
+    @test d.charge_per_pe ≈ sipm_charge_per_pe("onsemi-microfc-60035")
+    @test length(d.pde.wavelength) == length(d.pde.efficiency)
+    @test_throws ErrorException sipm_summary("generic")
+    @test sipm_summary("hamamatsu-s13360-6025pe"; overvoltage = 3000u"mV").crosstalk ≈ s3.crosstalk
+    txt = sprint(show, MIME"text/plain"(), s3)
+    @test occursin("crosstalk", txt) && !occursin("EXTRAPOLATED", txt)
+    @test occursin("EXTRAPOLATED", sprint(show, MIME"text/plain"(),
+                   sipm_summary("hamamatsu-s13360-6025pe"; overvoltage = 9.0u"V")))
+    @test ismissing(only(filter(m -> m.alias == "generic", models)).default_overvoltage)
+
+end
+
+@testset "per-SiPM trace rows and run-time overvoltage" begin
+    S = G4ScintKit.StructArray
+    manifest = "SIPM name=a model=onsemi-microfc-60035 model_file=sample/resources/sensl-microfc-60035-sm.properties overvoltage=2.5\n" *
+               "SIPM name=b model_file=sample/resources/hamamatsu-s13360-6025pe.properties\n" *
+               "SIPM name=c model=hamamatsu-s12573-100c\n" *
+               "SIPM name=d edge_length=6\n"                       # GODDeSS: no g4sipm data
+    mktempdir() do dir
+        write(joinpath(dir, "geometry.manifest"), manifest)
+        sipms = G4ScintKit._manifest_g4sipms(joinpath(dir, "geometry.manifest"))
+        @test [s.name for s in sipms] == ["a", "b", "c"]
+        @test [s.model for s in sipms] ==
+              ["onsemi-microfc-60035", "hamamatsu-s13360-6025pe", "hamamatsu-s12573-100c"]
+        @test sipms[1].overvoltage == 2.5 && isnan(sipms[2].overvoltage)
+
+        # Current output: rows named by the C++, trace already in photoelectrons.
+        raw = S((event_id = Int32[0, 0, 0], sipm_name = ["a", "b", "c"],
+                 trace = [[0.0, 1.0], [0.0, 2.0], [0.0, 3.0]]))
+        tr = G4ScintKit._annotate_sipm_trace(raw, dir)
+        @test propertynames(tr) == (:event_id, :sipm_name, :model, :overvoltage, :trace)
+        @test tr.model == [s.model for s in sipms]
+        @test isequal(tr.overvoltage, [2.5u"V", 5.0u"V", missing])   # b: the file's default
+        @test sipm_current(tr[1]) == sipm_current([0.0, 1.0], "onsemi-microfc-60035"; overvoltage = 2.5u"V")
+        @test length(sipm_current.(tr[1:2])) == 2
+        @test_throws ErrorException sipm_current(tr[3])            # built-in: no pulse shape
+
+        # Older output with several SiPMs cannot be labeled.
+        old = S((event_id = [0], voltages = [[2.0e6, 0.0] .* u"V"]))
+        out = @test_logs (:warn,) G4ScintKit._annotate_sipm_trace(old, dir)
+        @test propertynames(out) == (:event_id, :trace)
+        @test_throws ErrorException sipm_current(out[1])
+    end
+
+    # Older output with one SiPM: labeled, and the stored photoelectrons × 1e6
+    # "volts" of a .properties model are rescaled.
+    mktempdir() do dir
+        write(joinpath(dir, "geometry.manifest"), "SIPM name=a model=onsemi-microfc-60035\n")
+        old = S((event_id = [0], voltages = [[2.0e6, 0.0] .* u"V"]))
+        out = G4ScintKit._annotate_sipm_trace(old, dir)
+        @test propertynames(out) == (:event_id, :sipm_name, :model, :overvoltage, :trace)
+        @test out.trace[1] == [2.0, 0.0] && out.sipm_name == ["a"]
+        @test out.overvoltage == [5.0u"V"]
+    end
+
+    # run_simulation(...; overvoltage): every g4sipm SiPM, GODDeSS ones untouched.
+    function manifest_with(sipm_kws...)
+        b = ManifestBuilder(_SmokeSpec())
+        add_scint!(b; name="s", dims=(50.0, 10.0, 1000.0))
+        add_fiber_straight!(b; name="f", mother="s",
+                start=G4Coordinate((0.0, 0.0, 500.0), "s"),
+                stop =G4Coordinate((0.0, 0.0,-500.0), "s"))
+        for (i, kw) in enumerate(sipm_kws)
+            add_sipm!(b; name="sp$i", fiber="f", face_dir=(0.0, 0.0, -1.0),
+                    rel_pos=G4Coordinate((0.0, 0.0, 520.0), "world"),
+                    coupling_normal=(0.0, 0.0, -1.0),
+                    coupling_pos=G4Coordinate((0.0, 0.0, 0.0), "f"),
+                    coupling_width=0.25, kw...)
+        end
+        return to_manifest(b)
+    end
+    m = manifest_with((model = "onsemi-microfc-60035",), (edge_length = 6.0,))
+    m3 = G4ScintKit._with_overvoltage(m, 3.0u"V")
+    @test sipms(m3)[1].overvoltage == 3.0 && isnan(sipms(m3)[2].overvoltage)
+    @test sipms(G4ScintKit._with_overvoltage(m, 3))[1].overvoltage == 3.0              # plain volts
+    @test_throws ErrorException G4ScintKit._with_overvoltage(m, -1.0u"V")
+    @test_throws ErrorException G4ScintKit._with_overvoltage(
+        manifest_with((model = "hamamatsu-s12573-100c",)), 3.0u"V")          # built-in
+    @test_throws ErrorException G4ScintKit._with_overvoltage(
+        manifest_with((model = "onsemi-microfc-60035", overvoltage = 2.5)), 3.0u"V")  # conflict
+    @test sipms(G4ScintKit._with_overvoltage(
+        manifest_with((model = "onsemi-microfc-60035", overvoltage = 3.0)), 3.0u"V"))[1].overvoltage == 3.0
+    @test_throws ErrorException G4ScintKit._with_overvoltage(manifest_with((edge_length = 6.0,)), 3.0u"V")
+    @test_throws ErrorException G4ScintKit._with_overvoltage("some.manifest", 3.0u"V")
 end
 
 @testset "ring tiles and direct SiPM readout" begin

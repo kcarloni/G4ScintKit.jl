@@ -66,6 +66,84 @@ const _CEMENT_FILES = Dict(
     "air1mm" => "air_1mm_fiber.properties",
 )
 
+# ---------------------------------------------------------------------------
+#  Status and availability of each material file
+# ---------------------------------------------------------------------------
+#
+# `status` says how far to trust a file's numbers:
+#   :reviewed    checked in this fork; the file header gives its sources
+#   :upstream    inherited from GODDeSS 4.3 (2016) and not reviewed since
+#   :superseded  kept only so old manifests still run; use `superseded_by`
+# `available` says whether the product can be bought (see
+# MATERIALS_AVAILABILITY_CHECKED): :yes, :no, :unknown, :custom (made to order
+# by a few producers, e.g. Fermilab extrusions and their co-extruded TiO2
+# coating), :generic (not one specific product: foil, PTFE tape, Tyvek) or
+# :free (air).
+# Keyed by the file's path under source/MaterialProperties/.
+#
+# Availability evidence (manufacturer pages, checked 2026-12-03):
+#   Luxium (ex-Saint-Gobain) plastics: luxiumsolutions.com/radiation-detection-scintillators/
+#     plastic-scintillators -- BC-404/408 listed; BC-452 "standard material contains 1% or
+#     2% lead", 5 % and 10 % not mentioned. BC-620 and BC-600 have no product page (Eljen
+#     sells EJ-510 paint and EJ-500 cement as equivalents).
+#   Luxium fibres: .../fibers and the fibre brochure -- only the XL series is listed
+#     (BCF-10XL round only, BCF-98XL round single-clad, BCF-91AXL/92XL/9929AXL), so the
+#     pre-XL BCF-10, BCF-98 and BCF-92 files describe products no longer listed.
+#   Eljen: eljentechnology.com/products -- EJ-200 and EJ-180 listed.
+#   Kuraray: methacrylate.kuraray.com/en/products/psf/wavelength-shiftingfiber/ and the
+#     PSF catalog -- Y-11(200) and YS-2 listed; dye concentration (e.g. 300 ppm) is
+#     specified by the customer; square fibres single-clad only.
+#   Edmund Optics #02-534 (1 mm bare plastic fibre): in the 2023 catalog export, in stock.
+
+"Date the `available` column of [`list_materials`](@ref) was last checked."
+const MATERIALS_AVAILABILITY_CHECKED = "2026-12-03"
+
+const _MATERIAL_STATUS = Dict{String,NamedTuple{(:status, :superseded_by, :available),Tuple{Symbol,String,Symbol}}}(
+    # scintillators
+    "Scintillator/Fermilab_scintillator.properties"              => (status = :reviewed, superseded_by = "", available = :custom),
+    "Scintillator/Eljen_EJ-200.properties"                        => (status = :reviewed, superseded_by = "", available = :yes),
+    "Scintillator/Saint-Gobain_BC-404.properties"                 => (status = :upstream, superseded_by = "", available = :yes),
+    "Scintillator/Saint-Gobain_BC-408.properties"                 => (status = :upstream, superseded_by = "", available = :yes),
+    "Scintillator/Saint-Gobain_BC-452_2perCentLead.properties"    => (status = :upstream, superseded_by = "", available = :yes),
+    "Scintillator/Saint-Gobain_BC-452_5perCentLead.properties"    => (status = :upstream, superseded_by = "", available = :unknown),
+    "Scintillator/Saint-Gobain_BC-452_10perCentLead.properties"   => (status = :upstream, superseded_by = "", available = :unknown),
+    # wrappings (TiO2 is the coating co-extruded with the Fermilab scintillator)
+    "Scintillator/Wrapping_TiO2.properties"                       => (status = :reviewed, superseded_by = "", available = :custom),
+    "Scintillator/Wrapping_Aluminum.properties"                   => (status = :upstream, superseded_by = "", available = :generic),
+    "Scintillator/Wrapping_Teflon.properties"                     => (status = :upstream, superseded_by = "", available = :generic),
+    "Scintillator/Wrapping_Tyvek.properties"                      => (status = :upstream, superseded_by = "", available = :generic),
+    "Scintillator/Wrapping_Saint-Gobain_BC-620.properties"        => (status = :upstream, superseded_by = "", available = :unknown),
+    # fibres
+    "Fibre/Kuraray_Y11-200_round_1mm.properties"                  => (status = :reviewed, superseded_by = "", available = :yes),
+    "Fibre/Kuraray_Y11-200_round_1mm_singleClad.properties"       => (status = :reviewed, superseded_by = "", available = :yes),
+    "Fibre/Kuraray_Y11-200_square_1mm_singleClad.properties"      => (status = :reviewed, superseded_by = "", available = :yes),
+    "Fibre/Kuraray_Y11-300_round_1mm.properties"                  => (status = :reviewed, superseded_by = "", available = :yes),
+    "Fibre/Kuraray_YS-2_round.properties"                         => (status = :reviewed, superseded_by = "", available = :yes),
+    "Fibre/Luxium_BCF-91AXL_round_singleClad.properties"          => (status = :reviewed, superseded_by = "", available = :yes),
+    "Fibre/Luxium_BCF-92XL_round_singleClad.properties"           => (status = :reviewed, superseded_by = "", available = :yes),
+    "Fibre/Luxium_BCF-9929AXL_round_singleClad.properties"        => (status = :reviewed, superseded_by = "", available = :yes),
+    "Fibre/Eljen_EJ-180_round_singleClad.properties"              => (status = :reviewed, superseded_by = "", available = :yes),
+    "Fibre/Saint-Gobain_BCF-10_multi_square_1mm.properties"       => (status = :upstream, superseded_by = "", available = :unknown),
+    "Fibre/Saint-Gobain_BCF-98_round_1mm.properties"              => (status = :upstream, superseded_by = "", available = :unknown),
+    "Fibre/Saint-Gobain_BCF-98_round_1mm_singleClad.properties"   => (status = :upstream, superseded_by = "", available = :unknown),
+    "Fibre/Saint-Gobain_BCF-98_round_2mm.properties"              => (status = :upstream, superseded_by = "", available = :unknown),
+    "Fibre/Saint-Gobain_BCF-98_round_2mm_singleClad.properties"   => (status = :upstream, superseded_by = "", available = :unknown),
+    "Fibre/Saint-Gobain_BCF-98_quadratic_1mm.properties"          => (status = :upstream, superseded_by = "", available = :unknown),
+    "Fibre/Saint-Gobain_BCF-98_quadratic_1mm_singleClad.properties" => (status = :upstream, superseded_by = "", available = :unknown),
+    "Fibre/Saint-Gobain_BCF-98_quadratic_2mm.properties"          => (status = :upstream, superseded_by = "", available = :unknown),
+    "Fibre/Saint-Gobain_BCF-98_quadratic_2mm_singleClad.properties" => (status = :upstream, superseded_by = "", available = :unknown),
+    "Fibre/EO-534B.properties"                                    => (status = :upstream, superseded_by = "", available = :yes),
+    "Fibre/legacy/Saint-Gobain_BCF-92_round_1mm.properties"       => (status = :superseded, superseded_by = "bcf92xl-r-sc", available = :unknown),
+    "Fibre/legacy/Saint-Gobain_BCF-92_round_1mm_singleClad.properties" => (status = :superseded, superseded_by = "bcf92xl-r-sc", available = :unknown),
+    "Fibre/legacy/Saint-Gobain_BCF-92_quadratic_1mm.properties"   => (status = :superseded, superseded_by = "bcf92xl-r-sc", available = :unknown),
+    "Fibre/legacy/Saint-Gobain_BCF-92_quadratic_1mm_singleClad.properties" => (status = :superseded, superseded_by = "bcf92xl-r-sc", available = :unknown),
+    # optical cements (air: checked n_ref, composition and attenuation; the two
+    # files differ only in d_layer, the embedment thickness of a glued fibre)
+    "OpticalCement/air.properties"                                => (status = :reviewed, superseded_by = "", available = :free),
+    "OpticalCement/air_1mm_fiber.properties"                      => (status = :reviewed, superseded_by = "", available = :free),
+    "OpticalCement/Saint-Gobain_BC-600.properties"                => (status = :upstream, superseded_by = "", available = :unknown),
+)
+
 """
     default_goddess_root() -> String
 
@@ -97,7 +175,77 @@ function _resolve_material(goddess_root::AbstractString, subdir::AbstractString,
                            table::Dict{String,String}, key::AbstractString)
     haskey(table, key) || error("unknown material abbreviation '$key' (known: " *
         join(sort(collect(keys(table))), ", ") * ")")
+    st = get(_MATERIAL_STATUS, joinpath(subdir, table[key]), nothing)
+    st !== nothing && st.status === :superseded &&
+        @warn "material '$key' is superseded and kept only for old manifests; " *
+              "use '$(st.superseded_by)' instead" maxlog = 1 _id = Symbol(:superseded_, key)
     return joinpath(goddess_root, "source", "MaterialProperties", subdir, table[key])
+end
+
+# The abbreviation tables by kind; the kind names the DetectorSpec field
+# (`scint_material`, `wrap_material`, `wls_material`, `cement_material`).
+const _MATERIAL_TABLES = (
+    scint  = ("Scintillator",  _SCINT_FILES),
+    wrap   = ("Scintillator",  _WRAP_FILES),
+    wls    = ("Fibre",         _FIBER_FILES),
+    cement = ("OpticalCement", _CEMENT_FILES),
+)
+
+# A material file's first comment line, minus the GODDeSS boilerplate:
+# "# material properties of the Eljen ... Scintillator (...):" -> "Eljen ... Scintillator (...)".
+function _material_description(path::AbstractString)
+    isfile(path) || return ""
+    for line in eachline(path)
+        startswith(line, "#") || continue
+        d = strip(lstrip(line, '#'))
+        isempty(d) && continue
+        d = replace(d, r"^material properties of (the |an? )?"i => "")
+        return String(rstrip(d, ':'))
+    end
+    return ""
+end
+
+"""
+    list_materials([kind]; goddess_root = default_goddess_root()) -> StructArray
+
+The material abbreviations a `DetectorSpec` accepts, one row each: `kind`
+(`:scint`, `:wrap`, `:wls` or `:cement`, for the spec fields `scint_material`,
+`wrap_material`, `wls_material` and `cement_material`), `key` (the abbreviation),
+`status`, `superseded_by`, `available`, `description` (the file's first comment
+line) and `file` (under `source/MaterialProperties/`). Pass a `kind` to list
+one table, and `filter` the result to narrow it further; it stays a table.
+
+`status` says how far to trust the numbers, the same way as in
+[`list_sipm_models`](@ref):
+- `:reviewed`: checked in this fork; the file header gives its sources
+- `:upstream`: inherited from GODDeSS 4.3 (2016) and not reviewed since
+- `:superseded`: kept only so old manifests still run; use `superseded_by`
+
+`available` says whether the product can still be bought, as of
+`MATERIALS_AVAILABILITY_CHECKED`: `:yes`, `:no`, `:unknown`, `:custom` (made to
+order by a few producers, like the Fermilab extrusions and their TiO2 coating),
+`:generic` (not one specific product, like aluminum foil) or `:free` (air).
+"""
+function list_materials(kind::Union{Nothing,Symbol} = nothing;
+                        goddess_root::AbstractString = default_goddess_root())
+    kinds = kind === nothing ? keys(_MATERIAL_TABLES) : (kind,)
+    kind === nothing || haskey(_MATERIAL_TABLES, kind) ||
+        error("list_materials: unknown kind :$kind (known: " *
+              join((":$k" for k in keys(_MATERIAL_TABLES)), ", ") * ")")
+    rows = NamedTuple{(:kind, :key, :status, :superseded_by, :available, :description, :file),
+                      Tuple{Symbol,String,Symbol,String,Symbol,String,String}}[]
+    for k in kinds
+        subdir, table = _MATERIAL_TABLES[k]
+        for key in sort(collect(keys(table)))
+            file = joinpath(subdir, table[key])
+            path = joinpath(goddess_root, "source", "MaterialProperties", file)
+            st = get(_MATERIAL_STATUS, file, (status = :unknown, superseded_by = "", available = :unknown))
+            push!(rows, (kind = k, key = key, status = st.status, superseded_by = st.superseded_by,
+                         available = st.available, description = _material_description(path),
+                         file = file))
+        end
+    end
+    return StructArray(rows)
 end
 
 # ---------------------------------------------------------------------------

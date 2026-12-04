@@ -147,6 +147,53 @@ function Base.show(io::IO, ::MIME"text/plain", sp::SipmEntry)
 end
 
 # ---------------------------------------------------------------------------
+#  SipmModelInfo
+# ---------------------------------------------------------------------------
+
+function Base.show(io::IO, ::MIME"text/plain", m::SipmModelInfo)
+    println(io, "SipmModelInfo (", m.factory === :config_file ? ".properties model" : "built-in g4sipm model",
+            ", ", m.status, m.status === :superseded ? ": use $(m.superseded_by)" : "", ")")
+    println(io, "  available        = ", m.available)
+    print(io, "  die              = ", _fmt(ustrip(u"mm", m.edge_length)), " mm, ", m.n_cells,
+            " cells at ", _fmt(ustrip(u"μm", m.cell_pitch)), " μm pitch")
+    m.factory === :config_file || return
+    print(io, "\n  properties_file  = ", m.properties_file)
+    print(io, "\n  default bias     = ", _fmt(ustrip(u"V", m.default_overvoltage)), " V overvoltage")
+    print(io, "\n  gain             = ", @sprintf("%.3g", m.gain), " at ",
+          _fmt(ustrip(u"V", m.gain_overvoltage)), " V")
+    print(io, "\n  terminal C       = ", _fmt(ustrip(u"pF", m.terminal_capacitance)), " pF")
+    print(io, "\n  (sipm_summary(alias) for its noise, PDE and recovery time)")
+end
+
+# ---------------------------------------------------------------------------
+#  SipmSummary
+# ---------------------------------------------------------------------------
+
+_fmt_q(q, unit) = string(_fmt(round(ustrip(unit, q); sigdigits = 3)), " ", unit)
+
+Base.show(io::IO, s::SipmSummary) =
+    print(io, "SipmSummary(", s.alias, " at ", _fmt_q(s.overvoltage, u"V"), ")")
+
+function Base.show(io::IO, ::MIME"text/plain", s::SipmSummary)
+    lo, hi = extrema(s.tabulated_overvoltages)
+    range = string(_fmt(ustrip(u"V", lo)), "–", _fmt(ustrip(u"V", hi)), " V")
+    print(io, "SipmSummary: ", s.alias, " at ", _fmt_q(s.overvoltage, u"V"),
+          " overvoltage, ", _fmt(ustrip(u"°C", s.temperature)), " °C")
+    lo <= s.overvoltage <= hi ||
+        print(io, "\n  EXTRAPOLATED: the file tabulates only ", range)
+    print(io, "\n  PDE at 450 nm    = ", _fmt_q(s.pde_450nm, u"percent"))
+    print(io, "\n  gain             = ", @sprintf("%.3g", s.gain),
+          " (", _fmt_q(s.charge_per_pe, u"pC"), " per photoelectron)")
+    print(io, "\n  dark rate        = ", _fmt_q(s.dark_rate, u"MHz"))
+    print(io, "\n  crosstalk        = ", _fmt_q(s.crosstalk, u"percent"))
+    print(io, "\n  afterpulsing     = ", _fmt_q(s.afterpulse_short, u"percent"), " short, ",
+          _fmt_q(s.afterpulse_long, u"percent"), " long")
+    print(io, "\n  recovery time    = ", _fmt_q(s.recovery_time, u"ns"))
+    print(io, "\n  terminal C       = ", _fmt_q(s.terminal_capacitance, u"pF"))
+    print(io, "\n  (file tabulates ", range, "; .pde holds the PDE curve)")
+end
+
+# ---------------------------------------------------------------------------
 #  CasingSpec
 # ---------------------------------------------------------------------------
 
