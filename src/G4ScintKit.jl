@@ -22,6 +22,7 @@ include("output/columns.jl")
 include("output/load.jl")
 include("output/legacy.jl")     # output format version 1; see its header
 export load, available_groups, ALL_GROUPS, SimulationOutput, OUTPUT_FORMAT_VERSION
+export SIPM_AVALANCHE_CAUSES
 
 # --- geometry: low-level manifest representation ---
 include("geometry/scint_shapes.jl")

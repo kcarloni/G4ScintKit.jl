@@ -275,11 +275,14 @@ delivers, in µA. Each photoelectron's pulse is scaled to carry
 overvoltage. Given a row of `load(...).sipm_trace`, it uses the row's `model`
 and `overvoltage`, so `sipm_current.(data.sipm_trace)` converts every row.
 
-This is the SiPM's *intrinsic* current: the microcell recharge is in the pulse
-shape, but the low-pass formed by the terminal capacitance and whatever load
-reads the SiPM out is not. Add it with [`sipm_readout`](@ref) for a resistive
-load. A circuit simulation that models the SiPM's capacitance itself takes this
-current as its source as it stands.
+The result is the SiPM's *intrinsic* current. Its pulse shape includes the
+microcell recharge but not the slower fall that a load causes, because a fired
+cell's recharge current also flows through the load to charge the SiPM's other
+cells. [`sipm_readout`](@ref) adds that fall for a resistive load. A circuit
+simulation that models the SiPM as a single branch (its cells' combined quench
+resistance, R_q/N for N cells, in series with their combined capacitance,
+C_cells) takes this current as its source; one that models each cell takes the
+avalanches in `load(...).sipm_avalanches` instead.
 """
 function sipm_current(trace::AbstractVector, alias::AbstractString; overvoltage = nothing)
     info = sipm_model_info(alias)

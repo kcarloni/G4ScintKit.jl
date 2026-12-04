@@ -12,7 +12,8 @@
 #          ├── sipm_counts/
 #          ├── sipm_photons/        (only with --writesipmphotons)
 #          ├── sipm_digi_summary/
-#          └── sipm_trace/
+#          ├── sipm_trace/
+#          └── sipm_avalanches/  (only with --writesipmavalanches)
 #
 # A single call to `load` walks every .h5 file, every g4run_* group, and
 # concatenates rows. Unit suffixes on column names are stripped and the
@@ -27,7 +28,16 @@ g4scintkit/src/DataProcessing/HDF5Writer.cc). Anything appearing here can be
 passed to `load(...; groups=...)`."""
 const ALL_GROUPS = (:input, :particle_hits, :optical_photons,
                     :sipm_hits, :sipm_counts, :sipm_photons,
-                    :sipm_digi_summary, :sipm_trace)
+                    :sipm_digi_summary, :sipm_trace, :sipm_avalanches)
+
+"""What set off a G4SiPM cell avalanche, by the integer the C++ writes in
+`sipm_avalanches/cause` (G4SiPM's `G4SipmDigiType`); `load` replaces the
+integer with the symbol. 0 is G4SiPM's undefined value, never written in
+practice."""
+const SIPM_AVALANCHE_CAUSES = (:photon, :thermal, :crosstalk, :afterpulse)
+
+_avalanche_cause(c::Integer) =
+    1 <= c <= length(SIPM_AVALANCHE_CAUSES) ? SIPM_AVALANCHE_CAUSES[c] : :undefined
 
 """
     OUTPUT_FORMAT_VERSION
@@ -225,8 +235,8 @@ function _run_overvoltage(model::AbstractString, ov::Float64)
     return isnan(ov) ? info.default_overvoltage : ov * u"V"
 end
 
-# sipm_trace columns `cols` (with `sipm_name`) with each row's `model` and
-# `overvoltage` added after `sipm_name`.
+# sipm_trace or sipm_avalanches columns `cols` (with `sipm_name`) with each
+# row's `model` and `overvoltage` added after `sipm_name`.
 function _with_model_columns(cols::NamedTuple, sipms)
     byname = Dict(s.name => s for s in sipms)
     model = [haskey(byname, n) ? byname[n].model : missing for n in cols.sipm_name]
@@ -265,8 +275,18 @@ near 1. Each `sipm_trace` row also gets the SiPM's `model` and `overvoltage`,
 read from the `geometry.manifest` the C++ writes beside the data (`overvoltage`
 is the model's default bias when the manifest sets none, and `missing` for a
 built-in model), so `sipm_current.(data.sipm_trace)` gives every row's current;
-see [`sipm_current`](@ref). The trace has no readout in it: the low-pass from the
-SiPM's capacitance and its load is added by [`sipm_readout`](@ref).
+see [`sipm_current`](@ref). The trace has no readout in it; [`sipm_readout`](@ref)
+adds the slower fall that a load causes.
+
+`sipm_avalanches` (with `--writesipmavalanches`) has one row per cell
+avalanche that contributes to a trace: those inside the trace window, and those
+up to 5 pulse fall times before the window starts. These avalanches are the
+sources the trace is built from, for a circuit model of the SiPM's individual
+cells to take in place of the trace. A row's `weight` is the avalanche's charge
+in units of one fully recharged cell's, and its `cause` is one of
+[`SIPM_AVALANCHE_CAUSES`](@ref). The rows get `model` and `overvoltage` as
+`sipm_trace` rows do, so an avalanche's charge is
+`row.weight * sipm_charge_per_pe(row.model; overvoltage = row.overvoltage)`.
 
 Output written before 2026-12 (format version 1, see
 [`OUTPUT_FORMAT_VERSION`](@ref)) still loads. Its trace is in photoelectrons for
@@ -285,6 +305,7 @@ data.particle_hits.event_id                # Vector{Int}
 data.sipm_counts.n_absorbed                # photons absorbed, one row per (event, SiPM)
 data.sipm_photons.wavelength               # one row per absorbed photon (--writesipmphotons), u"nm"
 data.sipm_trace.trace                      # Vector{Vector{Float64}}, photoelectrons
+data.sipm_avalanches.cause              # :photon, :thermal, … (--writesipmavalanches)
 ```
 """
 function load(path::AbstractString; groups = ALL_GROUPS)
@@ -318,6 +339,10 @@ function load(path::AbstractString; groups = ALL_GROUPS)
         if g === :sipm_trace
             sipms = _manifest_g4sipms_beside(path)
             v = version == 1 ? _v1_sipm_trace(v, sipms) : _with_model_columns(_columns(v), sipms)
+        elseif g === :sipm_avalanches
+            cols = _columns(v)
+            cols = merge(cols, (cause = _avalanche_cause.(cols.cause),))
+            v = _with_model_columns(cols, _manifest_g4sipms_beside(path))
         end
         push!(pairs, g => v)
     end

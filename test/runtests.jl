@@ -243,6 +243,34 @@ end
         rm(path; force=true)
     end
 
+    @testset "load: sipm_avalanches (cause as a symbol, model columns)" begin
+        dir = mktempdir()
+        path = joinpath(dir, "a.h5")
+        _make_fixture(path; nevents=2)
+        h5open(path, "r+") do f
+            _write_group!(f["g4run_0"], "sipm_avalanches", (
+                g4event_id = Int32[0, 0, 0, 1],
+                sipm_name  = ["sipm_0", "sipm_0", "sipm_0", "sipm_0"],
+                time_ns    = [10.0, 12.5, 300.0, 11.0],
+                weight     = [1.0, 0.98, 0.4, 1.0],
+                cause      = Int32[1, 3, 4, 2],
+                cell_id    = Int32[7, 8, 7, 1200],
+            ))
+        end
+        write(joinpath(dir, "geometry.manifest"),
+              "SIPM name=sipm_0 model=onsemi-microfc-60035 overvoltage=5\n")
+        @test :sipm_avalanches in ALL_GROUPS
+        ct = load(path).sipm_avalanches
+        @test propertynames(ct) == (:event_id, :sipm_name, :model, :overvoltage,
+                                    :time, :weight, :cause, :cell_id, :run_id)
+        @test ct.cause == [:photon, :crosstalk, :afterpulse, :thermal]
+        @test ct.time == [10.0, 12.5, 300.0, 11.0] .* u"ns"
+        @test ct.weight == [1.0, 0.98, 0.4, 1.0]
+        @test all(==("onsemi-microfc-60035"), ct.model) && all(==(5.0u"V"), ct.overvoltage)
+        @test SIPM_AVALANCHE_CAUSES == (:photon, :thermal, :crosstalk, :afterpulse)
+        rm(dir; recursive=true, force=true)
+    end
+
     @testset "load: empty sipm_photons (option on, zero rows)" begin
         path = tempname() * ".h5"
         _make_fixture(path; nevents=2)

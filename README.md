@@ -211,7 +211,10 @@ what each group and column means. On top of the raw format, `load`:
 
 A trace is the SiPM's own output, with no readout in it. To compare it with a
 measured waveform, `sipm_readout(row; R_load = 50u"Ω")` gives the current a
-50 Ω readout receives, low-passed by the SiPM's cell capacitance.
+50 Ω readout receives, including the slower fall that the load causes.
+`run_simulation(...; writesipmavalanches = true)` also writes the cell
+avalanches behind each trace to `sipm_avalanches`, for a circuit model of the
+SiPM's individual cells to take in place of the trace.
 
 `load(outdir; groups = (:sipm_counts, :sipm_trace))` reads only the named
 groups.
