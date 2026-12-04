@@ -454,6 +454,125 @@ end
             coupling_width=0.25)
 end
 
+@testset "SIPM_MODELS — .properties models, overvoltage, current" begin
+    config_aliases = ("onsemi-microfc-60035", "hamamatsu-s13360-6025pe",
+                      "hamamatsu-s13360-6075pe", "hamamatsu-s14160-6050hs")
+    for alias in config_aliases
+        info = sipm_model_info(alias)
+        @test info.factory === :config_file
+        @test info.trace_units === :photoelectron
+        @test startswith(info.properties_file, "sample/resources/")
+        @test info.edge_length ≈ 6.0u"mm" rtol = 1e-3
+        @test info.gain > 0 && info.terminal_capacitance > 0u"pF"
+
+        # Registry geometry must match the file.
+        path = sipm_properties_path(alias)
+        @test isfile(path)
+        isfile(path) || continue
+        @test parse(Int, G4ScintKit._read_property(path, "numberOfCells")) == info.n_cells
+        pitch = G4ScintKit._read_property(path, "cellPitch")      # "0.025 * mm"
+        @test parse(Float64, strip(split(pitch, '*')[1])) ≈ ustrip(u"mm", info.cell_pitch)
+        # default_overvoltage = file bias minus the breakdown voltage of the rows
+        # at the file's operating temperature.
+        num(k) = parse(Float64, strip(split(G4ScintKit._read_property(path, k), '*')[1]))
+        T, bias = num("temperature"), num("biasVoltage")
+        vbr = nothing
+        intable = false
+        for line in eachline(path)
+            startswith(line, "operatingParameters:") && (intable = true; continue)
+            intable || continue
+            f = split(strip(line))
+            isempty(f) && break
+            f[1] == "entry" && continue
+            parse(Float64, f[4]) == T && (vbr = parse(Float64, f[3]); break)
+        end
+        @test vbr !== nothing
+        @test (bias - vbr) * u"V" ≈ info.default_overvoltage atol = 1e-6u"V"
+
+        # Every operating row's entry has a PDE table, and vice versa (g4sipm
+        # only checks this at run time).
+        entries(key, col) = begin
+            ids = Set{Int}(); intable = false
+            for line in eachline(path)
+                startswith(line, key * ":") && (intable = true; continue)
+                intable || continue
+                f = split(strip(split(line, '#')[1]))
+                isempty(f) && (isempty(ids) ? continue : break)
+                n = tryparse(Float64, f[col]); n === nothing || push!(ids, Int(n))
+            end
+            ids
+        end
+        @test !isempty(entries("operatingParameters", 1))
+        @test entries("operatingParameters", 1) == entries("photonDetectionEfficiency", 1)
+    end
+    @test_throws ErrorException sipm_properties_path("generic")
+
+    # Charge per photoelectron: datasheet gain × e, linear in overvoltage.
+    @test sipm_charge_per_pe("onsemi-microfc-60035"; overvoltage = 2.5u"V") ≈ 0.48065u"pC" rtol = 1e-4
+    @test sipm_charge_per_pe("onsemi-microfc-60035") ≈          # default 5 V
+          2 * sipm_charge_per_pe("onsemi-microfc-60035"; overvoltage = 2.5u"V")
+    @test sipm_charge_per_pe("onsemi-microfc-60035"; overvoltage = 2.5) ≈     # plain volts
+          sipm_charge_per_pe("onsemi-microfc-60035"; overvoltage = 2.5u"V")
+    @test_throws ErrorException sipm_charge_per_pe("generic")
+
+    # sipm_current: one photoelectron's template integrates to its charge.
+    onsemi = sipm_properties_path("onsemi-microfc-60035")
+    if isfile(onsemi)
+        τr = G4ScintKit._parse_time_ns(G4ScintKit._read_property(onsemi, "voltageTrace-tauRise"))
+        τf = G4ScintKit._parse_time_ns(G4ScintKit._read_property(onsemi, "voltageTrace-tauFall"))
+        dt = 0.01
+        t  = 0:dt:(30τf)
+        pulse = @. (1 - exp(-t / τr)) * exp(-t / τf)
+        I = sipm_current(pulse, "onsemi-microfc-60035")
+        @test sum(I) * dt * u"ns" ≈ sipm_charge_per_pe("onsemi-microfc-60035") rtol = 1e-3
+    end
+    @test_throws ErrorException sipm_current([1.0], "generic")
+
+    # Manifest: a .properties model writes model_file=; overvoltage is optional.
+    function one_sipm(; kw...)
+        b = ManifestBuilder(_SmokeSpec())
+        add_scint!(b; name="s", dims=(50.0, 10.0, 1000.0))
+        add_fiber_straight!(b; name="f", mother="s",
+                start=G4Coordinate((0.0, 0.0, 500.0), "s"),
+                stop =G4Coordinate((0.0, 0.0,-500.0), "s"))
+        sp = add_sipm!(b; name="sp", fiber="f", face_dir=(0.0, 0.0, -1.0),
+                rel_pos=G4Coordinate((0.0, 0.0, 520.0), "world"),
+                coupling_normal=(0.0, 0.0, -1.0),
+                coupling_pos=G4Coordinate((0.0, 0.0, 0.0), "f"),
+                coupling_width=0.25, kw...)
+        return sp, sprint(write_manifest, to_manifest(b))
+    end
+    sp, txt = one_sipm(model="onsemi-microfc-60035")
+    @test occursin(" model=onsemi-microfc-60035 model_file=sample/resources/" *
+                   "sensl-microfc-60035-sm.properties\n", txt)
+    @test isnan(sp.overvoltage) && !occursin("overvoltage=", txt)
+
+    sp, txt = one_sipm(model="onsemi-microfc-60035", overvoltage=5.0u"V")
+    @test sp.overvoltage == 5.0
+    @test occursin(" overvoltage=5\n", txt)
+    @test one_sipm(model="onsemi-microfc-60035", overvoltage=3)[1].overvoltage == 3.0
+
+    # Built-in aliases get no model_file=, and their physics ignores the bias,
+    # so they refuse an overvoltage.
+    sp, txt = one_sipm(model="hamamatsu-s10362-33-050c")
+    @test !occursin("model_file=", txt) && !occursin("overvoltage=", txt)
+    @test_throws ErrorException one_sipm(model="hamamatsu-s10362-33-050c", overvoltage=1.0u"V")
+
+    @test_throws ErrorException one_sipm(edge_length=2.0, overvoltage=2.5u"V")   # no model
+    @test_throws ErrorException one_sipm(model="onsemi-microfc-60035", overvoltage=-1.0u"V")
+
+    # load's trace-unit lookup: a SIPM line with only model_file= resolves to
+    # the registry alias for that file, or stays unknown.
+    mktempdir() do dir
+        mf = joinpath(dir, "geometry.manifest")
+        write(mf, "SIPM name=a model_file=sample/resources/sensl-microfc-60035-sm.properties\n" *
+                  "SIPM name=b model_file=sample/resources/not-registered.properties\n" *
+                  "SIPM name=c\n")
+        @test G4ScintKit._manifest_sipm_models(mf) ==
+              ["onsemi-microfc-60035", "sample/resources/not-registered.properties"]
+    end
+end
+
 @testset "ring tiles and direct SiPM readout" begin
     include(joinpath(@__DIR__, "..", "examples", "designs", "12_ring.jl"))
     include(joinpath(@__DIR__, "..", "examples", "designs", "11_block.jl"))

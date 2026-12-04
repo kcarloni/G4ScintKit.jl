@@ -95,7 +95,9 @@ end
 """A SiPM photon detector plus its optical coupling to the volume it reads out
 (`fiber`: a fibre segment or, for direct readout, a scintillator). Mirrors C++ `SipmEntry`.
 `model` names a g4sipm model alias (see [`SIPM_MODELS`](@ref)); an empty
-`model` means "no g4sipm digitization — use the GODDESS photodetector"."""
+`model` means "no g4sipm digitization — use the GODDESS photodetector".
+`overvoltage` is the operating overvoltage in volts (`NaN` = the model's own
+default bias)."""
 Base.@kwdef struct SipmEntry <: PlacementEntry
     name::String
     ref_volume::String
@@ -108,6 +110,7 @@ Base.@kwdef struct SipmEntry <: PlacementEntry
     coupling_width::Float64
     fiber_is_base::Bool = true
     model::String = ""
+    overvoltage::Float64 = NaN
 end
 
 """The outer aluminum box + lead sheet, derived from the module bounding box.
@@ -341,6 +344,12 @@ function _write_entry(io::IO, sp::SipmEntry, root=nothing)
     # `model` is optional: emitted only when non-empty so existing manifests
     # (and the C++ reader pre-C2) stay backward-compatible. Empty = no g4sipm.
     isempty(sp.model) || print(io, " model=", sp.model)
+    # `.properties` models also need the file; the C++ side has no registry.
+    if !isempty(sp.model)
+        info = sipm_model_info(sp.model)
+        info.factory === :config_file && print(io, " model_file=", info.properties_file)
+    end
+    isnan(sp.overvoltage) || print(io, " overvoltage=", _numstr(sp.overvoltage))
     print(io, "\n")
 end
 

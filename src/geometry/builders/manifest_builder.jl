@@ -460,7 +460,7 @@ end
 """
     add_sipm!(b; name, fiber, face_dir, rel_pos::G4Coordinate,
               coupling_normal, coupling_pos::G4Coordinate, coupling_width,
-              model="", edge_length=nothing) -> SipmEntry
+              model="", edge_length=nothing, overvoltage=nothing) -> SipmEntry
 
 Append a SiPM photon detector and its optical coupling to `fiber`, the volume
 it reads out: an earlier fibre segment or, for direct readout, an earlier
@@ -479,13 +479,16 @@ around it.
 `model` is a g4sipm SiPM model alias from [`SIPM_MODELS`](@ref) (empty for
 the GODDESS default photodetector). When `model` is set, `edge_length`
 defaults to that model's die size; pass `edge_length=` explicitly to
-override.
+override. `overvoltage` (a voltage, or a number in volts) sets the operating
+overvoltage; `nothing` keeps the model's default bias. It needs a `.properties`
+model: the built-in g4sipm models return the same noise and PDE at any bias.
 """
 function add_sipm!(b::ManifestBuilder; name, fiber, face_dir,
                    rel_pos::G4Coordinate, coupling_normal,
                    coupling_pos::G4Coordinate, coupling_width,
                    model::AbstractString = "",
-                   edge_length = nothing)
+                   edge_length = nothing,
+                   overvoltage = nothing)
     fiber = _volname(fiber)                          # accept a name or an entry
     fiber_is_base = _sipm_base(coupling_pos.ref, fiber, String(name))
     fiber_is_base && any(p -> p isa ScintEntry && p.name == fiber, b.placements) &&
@@ -518,9 +521,24 @@ function add_sipm!(b::ManifestBuilder; name, fiber, face_dir,
         coupling_pos = coupling_pos.pos,
         coupling_width = _to_mm(coupling_width),
         fiber_is_base = fiber_is_base,
-        model = String(model))
+        model = String(model),
+        overvoltage = _sipm_overvoltage_V(name, model, overvoltage))
     push!(b.placements, entry)
     return entry
+end
+
+# Validate an add_sipm! overvoltage and return it as Float64 volts (NaN = unset).
+function _sipm_overvoltage_V(name, model, overvoltage)
+    overvoltage === nothing && return NaN
+    isempty(model) && error("add_sipm!: SiPM '$name' sets an overvoltage but no " *
+        "g4sipm `model`; the GODDESS photodetector has no bias")
+    sipm_model_info(model).factory === :config_file ||
+        error("add_sipm!: SiPM '$name' sets an overvoltage, but the built-in model " *
+              "'$model' does not depend on it; use a .properties model")
+    v = overvoltage isa Quantity ? ustrip(u"V", overvoltage) : Float64(overvoltage)
+    (isfinite(v) && v > 0) ||
+        error("add_sipm!: SiPM '$name' overvoltage must be a positive voltage (got $overvoltage)")
+    return v
 end
 
 # ---------------------------------------------------------------------------

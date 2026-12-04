@@ -148,7 +148,9 @@ end
 # scaled by CLHEP::volt). HamamatsuS12573100C and ...100X instead define their own
 # nested VoltageTraceModel returning bare numbers -- amplitude 1.0, v0 0.0, noise
 # sigma 0.01 -- normalised to one fired cell, with no voltage scale at all. That is
-# upstream g4sipm behaviour, present since its initial commit.
+# upstream g4sipm behaviour, present since its initial commit. The `.properties`
+# models in SIPM_MODELS (`factory = :config_file`) follow the same convention: their
+# files give a bare `voltageTrace-amplitude: 1`, with no voltage unit.
 #
 # The C++ writer divides the trace by CLHEP::volt exactly as it does every other
 # quantity, which is right for the first group and, for the other two, inflates a
@@ -177,14 +179,24 @@ function _manifest_beside(path::AbstractString)
     return isfile(mf) ? mf : nothing
 end
 
-# Model aliases named on the manifest's SIPM lines. A SIPM line with no `model=`
-# is a GODDeSS photon detector, which produces no g4sipm trace at all.
+# Model aliases named on the manifest's SIPM lines. A line with only a
+# `model_file=` maps to the registry alias with that properties_file, or to the
+# file path itself (an unknown alias) when none matches. A SIPM line with
+# neither is a GODDeSS photon detector, which produces no g4sipm trace at all.
 function _manifest_sipm_models(manifest::AbstractString)
     models = String[]
     for line in eachline(manifest)
         startswith(line, "SIPM") || continue
         m = match(r"(?:^|\s)model=(\S+)", line)
-        m === nothing || push!(models, String(m.captures[1]))
+        if m !== nothing
+            push!(models, String(m.captures[1]))
+            continue
+        end
+        f = match(r"(?:^|\s)model_file=(\S+)", line)
+        f === nothing && continue
+        file = String(f.captures[1])
+        alias = findfirst(i -> i.properties_file == file, SIPM_MODELS)
+        push!(models, alias === nothing ? file : alias)
     end
     return models
 end
@@ -244,8 +256,10 @@ through unchanged.
 
 `sipm_voltage_trace.voltages` is a special case. Most g4sipm models report a
 real voltage there and it carries `u"V"`, but `hamamatsu-s12573-100c`/`-100x`
-normalise their trace to one photoelectron instead, so for those it is rescaled
-and returned dimensionless, in photoelectrons. The model is read from the
+and the `.properties` models (e.g. `onsemi-microfc-60035`) normalise their trace
+to one photoelectron instead, so for those it is rescaled and returned
+dimensionless, in photoelectrons. [`sipm_current`](@ref) turns such a trace into
+the SiPM's current. The model is read from the
 `geometry.manifest` the C++ writes beside the data; if that is missing the unit
 is dropped rather than guessed, with a warning.
 

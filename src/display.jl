@@ -142,6 +142,8 @@ function Base.show(io::IO, ::MIME"text/plain", sp::SipmEntry)
     println(io, "  coupling_normal = ", _fmt_tup(sp.coupling_normal))
     println(io, "  coupling_pos    = ", _fmt_tup(sp.coupling_pos), " mm")
       print(io, "  coupling_width  = ", _fmt(sp.coupling_width), " mm")
+    isempty(sp.model) || print(io, "\n  model           = \"", sp.model, "\"")
+    isnan(sp.overvoltage) || print(io, "\n  overvoltage     = ", _fmt(sp.overvoltage), " V")
 end
 
 # ---------------------------------------------------------------------------
