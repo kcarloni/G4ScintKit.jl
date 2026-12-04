@@ -277,8 +277,9 @@ and `overvoltage`, so `sipm_current.(data.sipm_trace)` converts every row.
 
 This is the SiPM's *intrinsic* current: the microcell recharge is in the pulse
 shape, but the low-pass formed by the terminal capacitance and whatever load
-reads the SiPM out is not. Model that downstream (e.g. in SPICE, with
-`sipm_model_info(alias).terminal_capacitance` across the load).
+reads the SiPM out is not. Add it with [`sipm_readout`](@ref) for a resistive
+load. A circuit simulation that models the SiPM's capacitance itself takes this
+current as its source as it stands.
 """
 function sipm_current(trace::AbstractVector, alias::AbstractString; overvoltage = nothing)
     info = sipm_model_info(alias)
@@ -297,6 +298,72 @@ function sipm_current(row::NamedTuple)
     return sipm_current(row.trace, row.model; overvoltage = row.overvoltage)
 end
 
+"""
+    sipm_readout(current, dt, alias; R_load, C_cells = datasheet capacitance) -> current into the load
+    sipm_readout(row; R_load, C_cells = datasheet capacitance) -> current into the load
+
+The current that a readout with input resistance `R_load` receives from SiPM
+model `alias`, given the SiPM's intrinsic `current` (sampled every `dt`, as
+[`sipm_current`](@ref) returns it). The voltage across the load is the result
+times `R_load`.
+
+A fired cell recharges through its quench resistor. With no load, each
+photoelectron's pulse falls with the cell recharge time τ_cell, the
+`pulse_fall` of [`sipm_summary`](@ref). Through a load, the recharge current
+also has to charge the SiPM's other cells through that load, which lengthens
+the fall to
+
+    τ_fall = τ_cell + R_load · C_cells,
+
+with `C_cells` the total capacitance of the SiPM's cells. This filter gives every
+photoelectron that slower fall while keeping its charge and its rise; in
+Laplace terms it is H(s) = (1 + s τ_cell) / (1 + s τ_fall).
+
+`C_cells` defaults to the datasheet terminal capacitance, which is an upper bound on
+the cells' capacitance. For the onsemi MicroFC-60035 into the CAEN digitizer's
+50 Ω it predicts a 265 ns fall, against the ~220 ns measured on lab panels;
+`C_cells = 0.72 * sipm_model_info(alias).terminal_capacitance` reproduces the
+measurement.
+
+Given a row of `load(...).sipm_trace`, it converts the row with `sipm_current`
+and takes `dt` from the row's `time_bin_width` and `alias` from its `model`.
+The filter starts as if the current had held the trace's first value before
+the window began, and the pulse's tail past the window's end is cut off: a
+slow readout may need a longer window, `run_simulation(...; tracelength)`.
+
+```julia
+I50 = sipm_readout(first(data.sipm_trace); R_load = 50u"Ω")   # into a 50 Ω digitizer
+```
+"""
+function sipm_readout(current::AbstractVector, dt::Quantity, alias::AbstractString;
+                      R_load::Quantity, C_cells = nothing)
+    info = sipm_model_info(alias)
+    info.factory === :config_file ||
+        error("sipm_readout: no pulse shape on record for built-in model '$alias'")
+    C = C_cells === nothing ? info.terminal_capacitance : C_cells
+    isnan(C) && error("sipm_readout: no terminal capacitance recorded for '$alias'; pass C_cells")
+    τc = _parse_time_ns(_read_property(sipm_properties_path(alias), "voltageTrace-tauFall")) * u"ns"
+    τf = uconvert(u"ns", τc + R_load * C)
+    direct = τc / τf                            # ns / ns: a plain number
+    a = exp(-(uconvert(u"ns", dt) / τf))
+    # A fraction τ_cell/τ_fall of the current passes straight through, the rest
+    # through a one-pole low-pass with τ_fall: each τ_cell exponential becomes a
+    # τ_fall exponential of the same charge. The low-pass update is exact for a
+    # current held constant across each sample.
+    out = similar(current)
+    lp = first(current)
+    for k in eachindex(current)
+        lp = a * lp + (1 - a) * current[k]
+        out[k] = direct * current[k] + (1 - direct) * lp
+    end
+    return out
+end
+
+function sipm_readout(row::NamedTuple; R_load::Quantity, C_cells = nothing)
+    haskey(row, :time_bin_width) ||
+        error("sipm_readout: this row has no `time_bin_width`; use sipm_readout(current, dt, alias; R_load)")
+    return sipm_readout(sipm_current(row), row.time_bin_width, row.model; R_load, C_cells)
+end
 
 # ---------------------------------------------------------------------------
 #  Browsing the registry: list the models, summarize a `.properties` model
@@ -374,7 +441,9 @@ What a `.properties` SiPM model does at one overvoltage, as returned by
 [`sipm_summary`](@ref). Fields: `alias`, `name` (the file's), `overvoltage`,
 `temperature`, `tabulated_overvoltages`, `dark_rate`, `crosstalk`,
 `afterpulse_short`, `afterpulse_long`, `recovery_time` (the intrinsic cell
-recharge, which is also the pulse fall time), `pde_450nm`, `pde` (a curve:
+recharge), `pulse_rise` and `pulse_fall` (the time constants of the single-cell
+pulse in `sipm_trace`; intrinsic, with no readout, so `pulse_fall` equals the
+recovery time), `pde_450nm`, `pde` (a curve:
 `wavelength` and `efficiency` vectors), `gain` and `charge_per_pe` (from the
 registry's datasheet gain, see [`sipm_charge_per_pe`](@ref)),
 `terminal_capacitance`, and `properties_file` (absolute path; its header says
@@ -391,6 +460,8 @@ struct SipmSummary
     afterpulse_short::typeof(1.0u"percent")
     afterpulse_long::typeof(1.0u"percent")
     recovery_time::typeof(1.0u"ns")
+    pulse_rise::typeof(1.0u"ns")
+    pulse_fall::typeof(1.0u"ns")
     pde_450nm::typeof(1.0u"percent")
     pde::@NamedTuple{wavelength::Vector{typeof(1.0u"nm")}, efficiency::Vector{typeof(1.0u"percent")}}
     gain::Float64
@@ -451,6 +522,8 @@ function sipm_summary(alias::AbstractString; overvoltage = nothing,
                        col("afterPulseProbShort") * u"percent",
                        col("afterPulseProbLong") * u"percent",
                        col("recoveryTime") * u"ns",
+                       _parse_time_ns(_read_property(path, "voltageTrace-tauRise")) * u"ns",
+                       _parse_time_ns(_read_property(path, "voltageTrace-tauFall")) * u"ns",
                        at(λ, ϵ, 450.0) * u"percent",
                        (wavelength = λ .* u"nm", efficiency = ϵ .* u"percent"),
                        info.gain * ustrip(u"V", v) / ustrip(u"V", info.gain_overvoltage),

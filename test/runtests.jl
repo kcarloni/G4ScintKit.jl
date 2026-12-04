@@ -556,6 +556,26 @@ end
     end
     @test_throws ErrorException sipm_current([1.0], "generic")
 
+    # sipm_readout: a τ_cell pulse becomes a τ_cell + R C pulse of the same charge.
+    if isfile(onsemi)
+        τc = G4ScintKit._parse_time_ns(G4ScintKit._read_property(onsemi, "voltageTrace-tauFall"))
+        τf = τc + 170.0                                      # 50 Ω × 3400 pF = 170 ns
+        dt = 0.1
+        t  = 0:dt:(20τf)
+        I  = [0.0; exp.(-t ./ τc)] .* u"μA"                  # at rest before the pulse
+        y  = sipm_readout(I, dt * u"ns", "onsemi-microfc-60035"; R_load = 50u"Ω")
+        @test eltype(y) == eltype(I)
+        @test sum(y) ≈ sum(I) rtol = 1e-4                    # charge conserved
+        k = round(Int, 3τf / dt)                             # long after the pulse began
+        @test y[k + 10] / y[k] ≈ exp(-10dt / τf) rtol = 1e-4 # falls with τ_cell + R C
+        @test sipm_readout(I, 0.1u"ns", "onsemi-microfc-60035"; R_load = 0.05u"kΩ") ≈ y   # any units
+        y72 = sipm_readout(I, dt * u"ns", "onsemi-microfc-60035"; R_load = 50u"Ω", C_cells = 0.72 * 3400u"pF")
+        @test y72[k + 10] / y72[k] ≈ exp(-10dt / (τc + 0.72 * 170)) rtol = 1e-4
+        steady = fill(2.0u"μA", 100)                         # a held current passes unchanged
+        @test sipm_readout(steady, 1u"ns", "onsemi-microfc-60035"; R_load = 50u"Ω") ≈ steady
+    end
+    @test_throws ErrorException sipm_readout([1.0u"μA"], 1u"ns", "generic"; R_load = 50u"Ω")
+
     # Manifest: a .properties model writes model_file=; overvoltage is optional.
     function one_sipm(; kw...)
         b = ManifestBuilder(_SmokeSpec())
@@ -618,6 +638,7 @@ end
     @test s35.pde_450nm ≈ (s3.pde_450nm + s4.pde_450nm) / 2
     @test s35.dark_rate ≈ (s3.dark_rate + s4.dark_rate) / 2
     @test s3.recovery_time == 13.0u"ns"
+    @test s3.pulse_fall == 13.0u"ns" && s3.pulse_rise == 1.0u"ns"
     d = sipm_summary("onsemi-microfc-60035")
     @test d.overvoltage == 5.0u"V" && d.temperature == 20.0u"°C"
     @test d.charge_per_pe ≈ sipm_charge_per_pe("onsemi-microfc-60035")
@@ -626,6 +647,7 @@ end
     @test sipm_summary("hamamatsu-s13360-6025pe"; overvoltage = 3000u"mV").crosstalk ≈ s3.crosstalk
     txt = sprint(show, MIME"text/plain"(), s3)
     @test occursin("crosstalk", txt) && !occursin("EXTRAPOLATED", txt)
+    @test occursin("13 ns fall", txt)
     @test occursin("EXTRAPOLATED", sprint(show, MIME"text/plain"(),
                    sipm_summary("hamamatsu-s13360-6025pe"; overvoltage = 9.0u"V")))
     @test ismissing(only(filter(m -> m.alias == "generic", models)).default_overvoltage)
@@ -658,6 +680,15 @@ end
         @test sipm_current(tr[1]) == sipm_current([0.0, 1.0], "onsemi-microfc-60035"; overvoltage = 2.5u"V")
         @test length(sipm_current.(tr[1:2])) == 2
         @test_throws ErrorException sipm_current(tr[3])            # built-in: no pulse shape
+
+        # sipm_readout of a row: the row's bin width and the model's capacitance.
+        row = merge(tr[1], (time_bin_width = 1.0u"ns",))
+        @test sipm_readout(row; R_load = 50u"Ω") ==
+              sipm_readout(sipm_current(row), 1.0u"ns", "onsemi-microfc-60035"; R_load = 50u"Ω")
+        @test sipm_readout(row; R_load = 50u"Ω", C_cells = 1000.0u"pF") ==
+              sipm_readout(sipm_current(row), 1.0u"ns", "onsemi-microfc-60035";
+                           R_load = 50u"Ω", C_cells = 1000.0u"pF")
+        @test_throws ErrorException sipm_readout(tr[1]; R_load = 50u"Ω")     # no time_bin_width
 
         # Older output with several SiPMs cannot be labeled.
         old = S((event_id = [0], voltages = [[2.0e6, 0.0] .* u"V"]))

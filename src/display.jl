@@ -189,6 +189,8 @@ function Base.show(io::IO, ::MIME"text/plain", s::SipmSummary)
     print(io, "\n  afterpulsing     = ", _fmt_q(s.afterpulse_short, u"percent"), " short, ",
           _fmt_q(s.afterpulse_long, u"percent"), " long")
     print(io, "\n  recovery time    = ", _fmt_q(s.recovery_time, u"ns"))
+    print(io, "\n  pulse            = ", _fmt_q(s.pulse_rise, u"ns"), " rise, ",
+          _fmt_q(s.pulse_fall, u"ns"), " fall (intrinsic: no readout; see sipm_readout)")
     print(io, "\n  terminal C       = ", _fmt_q(s.terminal_capacitance, u"pF"))
     print(io, "\n  (file tabulates ", range, "; .pde holds the PDE curve)")
 end

@@ -57,7 +57,7 @@ export DetectorSpec, LengthQ, EnergyQ, TimeQ, VoltageQ, build_manifest, strip_un
 # --- geometry: g4sipm model registry (depends on LengthQ) ---
 include("geometry/sipms.jl")
 export SipmModelInfo, SIPM_MODELS, sipm_model_info, sipm_edge_length
-export default_g4sipm_root, sipm_properties_path, sipm_charge_per_pe, sipm_current
+export default_g4sipm_root, sipm_properties_path, sipm_charge_per_pe, sipm_current, sipm_readout
 export list_sipm_models, sipm_summary, SipmSummary, SIPM_AVAILABILITY_CHECKED
 
 # --- particle-list CSV writer (mirrors C++ ParticleListSource) ---

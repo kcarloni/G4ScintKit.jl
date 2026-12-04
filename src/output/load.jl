@@ -265,7 +265,8 @@ near 1. Each `sipm_trace` row also gets the SiPM's `model` and `overvoltage`,
 read from the `geometry.manifest` the C++ writes beside the data (`overvoltage`
 is the model's default bias when the manifest sets none, and `missing` for a
 built-in model), so `sipm_current.(data.sipm_trace)` gives every row's current;
-see [`sipm_current`](@ref).
+see [`sipm_current`](@ref). The trace has no readout in it: the low-pass from the
+SiPM's capacitance and its load is added by [`sipm_readout`](@ref).
 
 Output written before 2026-12 (format version 1, see
 [`OUTPUT_FORMAT_VERSION`](@ref)) still loads. Its trace is in photoelectrons for

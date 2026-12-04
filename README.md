@@ -209,6 +209,10 @@ what each group and column means. On top of the raw format, `load`:
   trace to current without further input;
 - still reads output written before the current format version.
 
+A trace is the SiPM's own output, with no readout in it. To compare it with a
+measured waveform, `sipm_readout(row; R_load = 50u"Ω")` gives the current a
+50 Ω readout receives, low-passed by the SiPM's cell capacitance.
+
 `load(outdir; groups = (:sipm_counts, :sipm_trace))` reads only the named
 groups.
 
