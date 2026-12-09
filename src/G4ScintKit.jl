@@ -53,7 +53,7 @@ export MATERIALS_AVAILABILITY_CHECKED
 
 # --- geometry: high-level DetectorSpec interface (abstract base + build_manifest) ---
 include("geometry/specs/detector_spec.jl")
-export DetectorSpec, LengthQ, EnergyQ, TimeQ, VoltageQ, build_manifest, strip_units
+export DetectorSpec, LengthQ, EnergyQ, TimeQ, VoltageQ, build_manifest, strip_units, design_description
 
 # --- geometry: g4sipm model registry (depends on LengthQ) ---
 include("geometry/sipms.jl")

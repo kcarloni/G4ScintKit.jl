@@ -302,9 +302,37 @@ end
 #  DetectorSpec (covers every spec, e.g. SingleBarSpec, via the abstract type)
 # ---------------------------------------------------------------------------
 
+# Greedy word wrap: each paragraph (separated by '\n') becomes lines of at most
+# `width` columns, breaking only between words.
+function _wrap_words(s::AbstractString, width::Integer)
+    lines = String[]
+    for para in split(s, '\n'; keepempty = false)
+        cur = ""
+        for w in split(para)
+            if isempty(cur)
+                cur = String(w)
+            elseif textwidth(cur) + 1 + textwidth(w) <= width
+                cur *= " " * w
+            else
+                push!(lines, cur)
+                cur = String(w)
+            end
+        end
+        isempty(cur) || push!(lines, cur)
+    end
+    return lines
+end
+
 function Base.show(io::IO, ::MIME"text/plain", spec::DetectorSpec)
     T = typeof(spec)
     println(io, nameof(T))
+    # the description, word-wrapped to the display width (dimmed in a colour
+    # terminal), then a blank line before the fields
+    desc = _wrap_words(design_description(T), displaysize(io)[2] - 1)
+    for line in desc
+        printstyled(io, line, '\n'; color = :light_black)
+    end
+    isempty(desc) || println(io)
     names = fieldnames(T)
     isempty(names) && return
     pad = maximum(length ∘ string, names)

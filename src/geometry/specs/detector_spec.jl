@@ -33,6 +33,19 @@ fields are the design's knob schema; `build_manifest` turns one into a
 `GeometryManifest`."""
 abstract type DetectorSpec end
 
+"""
+    design_description(::Type{<:DetectorSpec}) -> String
+    design_description(spec::DetectorSpec)     -> String
+
+A short human-readable description of a detector design, shown under the type
+name when a spec is displayed, word-wrapped to the display width. It need not
+repeat the type name. Write it as one string without line breaks; a `'\\n'`
+starts a new paragraph. Empty by default; a design package adds one per
+design with `G4ScintKit.design_description(::Type{MyDesign}) = "..."`.
+"""
+design_description(::Type{<:DetectorSpec}) = ""
+design_description(spec::DetectorSpec) = design_description(typeof(spec))
+
 # ---------------------------------------------------------------------------
 #  build_manifest — layout trig (mirrors C++ BuildManifest_B1 / BuildManifest_B2)
 # ---------------------------------------------------------------------------
