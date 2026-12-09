@@ -177,9 +177,11 @@ Place a SiPM flush against the terminal plane of a fibre bundle. `endpoints`
 is the list of bundle fibre tips (typically the value returned by
 [`bundle_fiber_endpoints`](@ref)); the bundle's plane centre is taken as
 their centroid. `face_dir` is a [`G4Direction`](@ref), `G4Vector`, or bare
-3-vector pointing from the SiPM toward the bundle (the direction the fibre
-tips are heading when they reach the plane). The SiPM sits one
-`coupling_width` back from the centroid along `-face_dir`; the optical
+3-vector: the way the SiPM's sensitive face points, back towards the arriving
+fibres. It is therefore *opposite* to the fibres' direction of travel — fibres
+arriving heading `+z` need `face_dir = -z`. The helper errors if the anchor
+fibre arrives along `face_dir` instead. The SiPM sits one
+`coupling_width` beyond the centroid along `-face_dir`; the optical
 coupling slab fills the gap and is parented to the SiPM
 (`fiber_is_base=false`) because it physically spans several fibres.
 
@@ -222,6 +224,21 @@ function add_bundle_sipm!(b::ManifestBuilder; name, anchor_fiber::FiberEntry,
 
     # Coerce face_dir to G4Direction in the endpoints' frame (frame-checked).
     face = G4Direction(face_dir, ref)
+
+    # The SiPM sits beyond the fibre tips, its face looking back at them, so
+    # the anchor fibre must arrive heading against `face_dir`. Compare both in
+    # the world frame: the fibre's own coordinates are in its mother/reference.
+    fc = _FrameCache(GeometryManifest(placements = b.placements))
+    ftf = _world_transform(fc, isempty(anchor_fiber.reference) ?
+                               anchor_fiber.mother : anchor_fiber.reference)
+    pl = _fiber_polyline(anchor_fiber)
+    arrival = normalize(ftf(pl[end]) - ftf(pl[end - 1]))
+    face_world = _world_transform(fc, ref).rotation * face.vec
+    dot(arrival, face_world) < 0 || error(
+        "add_bundle_sipm!: SiPM '$name' face_dir points along the anchor fibre's " *
+        "direction of travel, which would put the SiPM on top of the fibres. " *
+        "face_dir must point back towards the arriving fibres (fibres heading " *
+        "+z need face_dir = -z).")
 
     # Bundle plane centre is the centroid of the endpoints. Validate planarity
     # and the in-plane footprint against the SiPM face in one pass.
